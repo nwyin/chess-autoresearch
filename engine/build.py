@@ -1,4 +1,4 @@
-"""Build the C99 6x6 Los Alamos Chess shared library."""
+"""Build the C99 8x8 FIDE Chess shared library."""
 
 from __future__ import annotations
 
@@ -12,11 +12,11 @@ ENGINE_DIR = Path(__file__).resolve().parent
 
 def lib_path() -> Path:
     ext = ".dylib" if platform.system() == "Darwin" else ".so"
-    return ENGINE_DIR / f"liblosalamos{ext}"
+    return ENGINE_DIR / f"libchess{ext}"
 
 
 def build() -> Path:
-    src = ENGINE_DIR / "losalamos.c"
+    src = ENGINE_DIR / "chess.c"
     out = lib_path()
     cmd = [
         "cc",
@@ -26,6 +26,7 @@ def build() -> Path:
         "-Wall",
         "-Wextra",
         "-Werror",
+        "-pthread",
         "-shared",
         "-fPIC",
         str(src),

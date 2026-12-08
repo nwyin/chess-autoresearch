@@ -1,4 +1,4 @@
-"""Evaluate a pure 1-forward-pass PolicyNet against engine opponents."""
+"""Evaluate a pure 1-forward-pass PolicyNet against 8x8 chess engine opponents."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from engine.env import (
     BatchEnv,
     generate_2ply_openings,
 )
+from engine.stockfish import StockfishPool
 from model import PolicyNet, count_params, load_weights
 
 
@@ -44,8 +45,27 @@ def parse_opponent(name: str) -> tuple[str, int, int]:
         if depth < 1 or nodes < 1:
             raise ValueError(f"Invalid alpha-beta spec in opponent {name!r}")
         return "ab", depth, nodes
+    m = re.fullmatch(r"sf-d(\d+)", name)
+    if m:
+        depth = int(m.group(1))
+        if depth < 1:
+            raise ValueError(f"Invalid Stockfish depth in opponent {name!r}")
+        return "sf_depth", depth, 0
+    m = re.fullmatch(r"sf-n(\d+)", name)
+    if m:
+        nodes = int(m.group(1))
+        if nodes < 1:
+            raise ValueError(f"Invalid Stockfish node budget in opponent {name!r}")
+        return "sf_nodes", 0, nodes
+    m = re.fullmatch(r"sf-elo(\d+)", name)
+    if m:
+        elo = int(m.group(1))
+        if not (1320 <= elo <= 3190):
+            raise ValueError(f"Stockfish UCI_Elo must be in [1320, 3190], got {elo}")
+        return "sf_elo", elo, 15
     raise ValueError(
-        f"Unknown opponent {name!r}; expected random, greedy-1ply, ab-d<K>, ab-n<N>, or ab-d<K>-n<N>"
+        f"Unknown opponent {name!r}; expected random, greedy-1ply, ab-d<K>, ab-n<N>, "
+        "ab-d<K>-n<N>, sf-d<K>, sf-n<N>, or sf-elo<1320..3190>"
     )
 
 
@@ -57,7 +77,7 @@ def play_match(
     max_ply: int = 200,
     seed: int = 123,
 ) -> dict:
-    opp_kind, depth, max_nodes = parse_opponent(opponent)
+    opp_kind, arg1, arg2 = parse_opponent(opponent)
     n_openings = int(ply1.size)
     n_games = 2 * n_openings
 
@@ -69,7 +89,9 @@ def play_match(
     )
 
     env = BatchEnv(batch_size=n_games, max_ply=max_ply, seed=seed)
-    env.reset_openings(p1_paired, p2_paired)
+    sf_pool: StockfishPool | None = None
+    if opp_kind.startswith("sf_"):
+        sf_pool = StockfishPool(elo=arg1 if opp_kind == "sf_elo" else None)
 
     move_histories: list[list[int]] = [[int(p1_paired[i]), int(p2_paired[i])] for i in range(n_games)]
     plies = np.full((n_games,), 2, dtype=np.int32)
@@ -78,6 +100,7 @@ def play_match(
     fwd_moves = 0
 
     try:
+        env.reset_openings(p1_paired, p2_paired)
         while True:
             obs_np, mask_np, stm_np, status_np = env.observe()
             active = status_np == STATUS_ONGOING
@@ -109,8 +132,17 @@ def play_match(
                     opp_act = env.random_actions()
                 elif opp_kind == "greedy-1ply":
                     opp_act = env.greedy_actions()
+                elif opp_kind == "ab":
+                    opp_act = env.ab_actions(depth=arg1, max_nodes=arg2, mask=need_opp)
+                elif opp_kind == "sf_depth":
+                    assert sf_pool is not None
+                    opp_act = sf_pool.batch_actions(env, need_opp, depth=arg1)
+                elif opp_kind == "sf_nodes":
+                    assert sf_pool is not None
+                    opp_act = sf_pool.batch_actions(env, need_opp, nodes=arg2)
                 else:
-                    opp_act = env.ab_actions(depth=depth, max_nodes=max_nodes, mask=need_opp)
+                    assert sf_pool is not None
+                    opp_act = sf_pool.batch_actions(env, need_opp, movetime_ms=arg2)
                 actions = np.where(need_opp, opp_act, actions)
 
             for i in np.flatnonzero(active):
@@ -121,6 +153,8 @@ def play_match(
 
         _, _, _, final_status = env.observe()
     finally:
+        if sf_pool is not None:
+            sf_pool.close()
         env.close()
 
     wins = 0
@@ -176,7 +210,7 @@ def play_match(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Evaluate 1-fwd PolicyNet vs engine opponents")
+    parser = argparse.ArgumentParser(description="Evaluate 1-fwd PolicyNet vs 8x8 engine opponents")
     parser.add_argument("--run-dir", type=str, default=None, help="Run directory containing config.json + weights.safetensors")
     parser.add_argument("--weights", type=str, default=None, help="Path to weights.safetensors, or 'none' for random init")
     parser.add_argument("--config", type=str, default=None)
@@ -206,8 +240,9 @@ def main() -> None:
     mx.eval(policy.parameters())
 
     ply1, ply2 = generate_2ply_openings()
+    perm = np.random.default_rng(0).permutation(ply1.size)
     n_op = min(int(args.openings), int(ply1.size))
-    ply1, ply2 = ply1[:n_op], ply2[:n_op]
+    ply1, ply2 = ply1[perm[:n_op]], ply2[perm[:n_op]]
 
     results = {}
     for opp in opponents:

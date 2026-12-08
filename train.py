@@ -1,4 +1,4 @@
-"""Starter PPO self-play trainer for 6x6 Los Alamos Chess on MLX."""
+"""Starter PPO self-play trainer for 8x8 Standard Chess on MLX."""
 
 from __future__ import annotations
 
@@ -18,27 +18,35 @@ from engine.env import (
     STATUS_BLACK_WIN,
     STATUS_WHITE_WIN,
     BatchEnv,
-    NUM_ACTIONS,
 )
 from model import PolicyNet, count_params, save_weights
+
+PIECE_MAT_WEIGHTS = np.array([1.0, 3.0, 3.0, 5.0, 9.0, 0.0], dtype=np.float32)
 
 
 class ValueNet(nn.Module):
     """Training-time critic (not part of the evaluated 1-fwd PolicyNet)."""
 
-    def __init__(self, in_channels: int = 12, channels: int = 48):
+    def __init__(self, in_channels: int = 19, channels: int = 48):
         super().__init__()
         self.c1 = nn.Conv2d(in_channels, channels, kernel_size=3, padding=1)
         self.c2 = nn.Conv2d(channels, channels, kernel_size=3, padding=1)
-        self.fc1 = nn.Linear(6 * 6 * channels, 64)
+        self.fc1 = nn.Linear(channels, 64)
         self.fc2 = nn.Linear(64, 1)
 
     def __call__(self, x: mx.array) -> mx.array:
         h = nn.relu(self.c1(x))
         h = nn.relu(self.c2(h))
-        h = h.reshape(h.shape[0], -1)
+        h = h.mean(axis=(1, 2))
         h = nn.relu(self.fc1(h))
         return self.fc2(h).squeeze(-1)
+
+
+def _obs_material_balance(obs_batch: np.ndarray) -> np.ndarray:
+    """Material balance (in pawns) from each game's side-to-move perspective."""
+    own = obs_batch[:, :, :, :6].sum(axis=(1, 2))
+    opp = obs_batch[:, :, :, 6:12].sum(axis=(1, 2))
+    return (own - opp) @ PIECE_MAT_WEIGHTS
 
 
 def _git_meta(repo_root: Path, run_dir: Path) -> dict:
@@ -79,7 +87,7 @@ def _make_run_dir(base: Path, tag: str) -> Path:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train PolicyNet on 6x6 Los Alamos Chess")
+    parser = argparse.ArgumentParser(description="Train PolicyNet on 8x8 Standard Chess")
     parser.add_argument("--config", type=str, default="config.json")
     parser.add_argument("--seconds", type=float, default=None)
     parser.add_argument("--run-dir", type=str, default=None)
@@ -148,11 +156,19 @@ def main() -> None:
     B = int(cfg["batch_size"])
     env = BatchEnv(batch_size=B, max_ply=int(cfg["max_ply"]), seed=int(cfg["seed"]))
 
+    # Stagger initial plies across slots so episodes complete continuously
+    stagger_slots = np.arange(B) % 48
+    for w in range(48):
+        _, done_w, _ = env.step(env.random_actions())
+        reset_mask = (done_w != 0) | (stagger_slots == w)
+        if np.any(reset_mask):
+            env.reset(reset_mask.astype(np.uint8))
+
     # Per-slot game mode: self-play vs random opponent (randomly assign learner seat)
     sp_ratio = float(cfg["self_play_ratio"])
     is_selfplay = rng.random(B) < sp_ratio
     learner_seat = rng.integers(0, 2, size=B, dtype=np.int8)
-    slot_traj: list[list[tuple[np.ndarray, np.ndarray, int, float, float, int]]] = [[] for _ in range(B)]
+    slot_traj: list[list[tuple[np.ndarray, np.ndarray, int, float, float, int, float]]] = [[] for _ in range(B)]
 
     t_start = time.perf_counter()
     deadline = t_start + float(cfg["train_seconds"])
@@ -172,34 +188,41 @@ def main() -> None:
 
             while len(buf_obs) < int(cfg["min_transitions"]) and time.perf_counter() < deadline:
                 obs_np, mask_np, stm_np, _ = env.observe()
-                obs_mx = mx.array(obs_np)
-                mask_mx = mx.array(mask_np.astype(bool))
-                act_mx, logp_mx, val_mx = sample_step(obs_mx, mask_mx)
-                mx.eval(act_mx, logp_mx, val_mx)
+                need_learner = is_selfplay | (stm_np == learner_seat)
+                need_rand = ~need_learner
 
-                act_np = np.asarray(act_mx, dtype=np.int32)
-                logp_np = np.asarray(logp_mx, dtype=np.float32)
-                val_np = np.asarray(val_mx, dtype=np.float32)
+                exec_act = np.zeros((B,), dtype=np.int32)
+                if np.any(need_learner):
+                    l_idx = np.flatnonzero(need_learner)
+                    obs_mx = mx.array(obs_np[l_idx])
+                    mask_mx = mx.array(mask_np[l_idx].astype(bool))
+                    act_mx, logp_mx, val_mx = sample_step(obs_mx, mask_mx)
+                    mx.eval(act_mx, logp_mx, val_mx)
 
-                need_rand = (~is_selfplay) & (stm_np != learner_seat)
-                if np.any(need_rand):
-                    rand_act = env.random_actions()
-                    exec_act = np.where(need_rand, rand_act, act_np)
-                else:
-                    exec_act = act_np
+                    act_l = np.asarray(act_mx, dtype=np.int32)
+                    logp_l = np.asarray(logp_mx, dtype=np.float32)
+                    val_l = np.asarray(val_mx, dtype=np.float32)
+                    mat_l = _obs_material_balance(obs_np[l_idx])
 
-                for i in range(B):
-                    if is_selfplay[i] or (stm_np[i] == learner_seat[i]):
+                    for pos, i in enumerate(l_idx):
+                        exec_act[i] = int(act_l[pos])
+                        stm_i = int(stm_np[i])
+                        mat_white = float(mat_l[pos]) if stm_i == 0 else -float(mat_l[pos])
                         slot_traj[i].append(
                             (
                                 obs_np[i].copy(),
                                 mask_np[i].copy(),
-                                int(act_np[i]),
-                                float(logp_np[i]),
-                                float(val_np[i]),
-                                int(stm_np[i]),
+                                int(act_l[pos]),
+                                float(logp_l[pos]),
+                                float(val_l[pos]),
+                                stm_i,
+                                mat_white,
                             )
                         )
+
+                if np.any(need_rand):
+                    rand_act = env.random_actions()
+                    exec_act = np.where(need_rand, rand_act, exec_act)
 
                 _, done_np, status_np = env.step(exec_act)
                 total_moves += B
@@ -207,6 +230,7 @@ def main() -> None:
                 if np.any(done_np):
                     gamma = float(cfg["gamma"])
                     draw_pen = float(cfg["draw_penalty"])
+                    mat_shaping = float(cfg.get("mat_shaping", 0.015))
                     for i in np.flatnonzero(done_np):
                         st = int(status_np[i])
                         if st == STATUS_WHITE_WIN:
@@ -227,14 +251,23 @@ def main() -> None:
                             if z_learner > 0.5:
                                 wins_vs_rand += 1
 
-                        # Backfill exact discounted return per learner transition
+                        # Backfill discounted terminal returns + potential-based material delta shaping
                         n_t = len(traj)
-                        for k, (o_k, m_k, a_k, lp_k, v_k, stm_k) in enumerate(traj):
+                        shape_returns = [0.0] * n_t
+                        if mat_shaping != 0.0 and n_t >= 2:
+                            ret_shape_w = 0.0
+                            for k in range(n_t - 2, -1, -1):
+                                dmat_w = traj[k + 1][6] - traj[k][6]
+                                ret_shape_w = mat_shaping * dmat_w + gamma * ret_shape_w
+                                stm_k = traj[k][5]
+                                shape_returns[k] = ret_shape_w if stm_k == 0 else -ret_shape_w
+
+                        for k, (o_k, m_k, a_k, lp_k, v_k, stm_k, _) in enumerate(traj):
                             if st in (STATUS_WHITE_WIN, STATUS_BLACK_WIN):
                                 z_k = z_white if stm_k == 0 else -z_white
                             else:
                                 z_k = -draw_pen
-                            ret_k = z_k * (gamma ** (n_t - 1 - k))
+                            ret_k = z_k * (gamma ** (n_t - 1 - k)) + shape_returns[k]
                             buf_obs.append(o_k)
                             buf_mask.append(m_k)
                             buf_act.append(a_k)
