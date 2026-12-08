@@ -1,0 +1,512 @@
+{
+  "timestamp_utc": "2026-12-08T20:43:21.116921+00:00",
+  "scale": "Stockfish UCI_Elo anchored Bradley-Terry MLE",
+  "gauntlet": [
+    "random",
+    "greedy-e60",
+    "greedy-e30",
+    "greedy-1ply",
+    "ab-d1-e25",
+    "ab-d1",
+    "ab-d2",
+    "ab-d3",
+    "sf-n1000"
+  ],
+  "calibration_anchors": [
+    "sf-elo1320",
+    "sf-elo1600",
+    "sf-elo1900"
+  ],
+  "anchor_targets": {
+    "sf-elo1320": 1320.0,
+    "sf-elo1600": 1600.0,
+    "sf-elo1900": 1900.0
+  },
+  "ratings": {
+    "random": -0.1,
+    "greedy-e60": 387.4,
+    "greedy-e30": 594.7,
+    "greedy-1ply": 725.4,
+    "ab-d1-e25": 972.3,
+    "ab-d1": 1440.1,
+    "ab-d2": 1679.3,
+    "ab-d3": 1876.0,
+    "sf-n1000": 2272.2,
+    "sf-elo1320": 1276.1,
+    "sf-elo1600": 1715.3,
+    "sf-elo1900": 1828.5
+  },
+  "matches": [
+    {
+      "side_a": "greedy-e60",
+      "side_b": "random",
+      "games": 200,
+      "wins": 160,
+      "draws": 39,
+      "losses": 1,
+      "score_points": 179.5,
+      "score": 89.75,
+      "seconds": 0.171,
+      "terminations": {
+        "white_win": 82,
+        "draw_stalemate": 21,
+        "draw_maxply": 16,
+        "black_win": 79,
+        "draw_insufficient": 2
+      }
+    },
+    {
+      "side_a": "greedy-e30",
+      "side_b": "random",
+      "games": 200,
+      "wins": 190,
+      "draws": 10,
+      "losses": 0,
+      "score_points": 195.0,
+      "score": 97.5,
+      "seconds": 0.121,
+      "terminations": {
+        "white_win": 95,
+        "draw_stalemate": 8,
+        "draw_maxply": 2,
+        "black_win": 95
+      }
+    },
+    {
+      "side_a": "greedy-e30",
+      "side_b": "greedy-e60",
+      "games": 200,
+      "wins": 130,
+      "draws": 59,
+      "losses": 11,
+      "score_points": 159.5,
+      "score": 79.75,
+      "seconds": 0.236,
+      "terminations": {
+        "draw_repetition": 18,
+        "white_win": 71,
+        "draw_maxply": 13,
+        "draw_insufficient": 15,
+        "draw_stalemate": 13,
+        "black_win": 70
+      }
+    },
+    {
+      "side_a": "greedy-1ply",
+      "side_b": "greedy-e60",
+      "games": 200,
+      "wins": 143,
+      "draws": 50,
+      "losses": 7,
+      "score_points": 168.0,
+      "score": 84.0,
+      "seconds": 0.233,
+      "terminations": {
+        "white_win": 75,
+        "draw_repetition": 39,
+        "black_win": 75,
+        "draw_maxply": 4,
+        "draw_insufficient": 7
+      }
+    },
+    {
+      "side_a": "greedy-1ply",
+      "side_b": "greedy-e30",
+      "games": 200,
+      "wins": 91,
+      "draws": 90,
+      "losses": 19,
+      "score_points": 136.0,
+      "score": 68.0,
+      "seconds": 0.189,
+      "terminations": {
+        "white_win": 52,
+        "black_win": 58,
+        "draw_repetition": 78,
+        "draw_insufficient": 11,
+        "draw_maxply": 1
+      }
+    },
+    {
+      "side_a": "ab-d1-e25",
+      "side_b": "greedy-e30",
+      "games": 200,
+      "wins": 178,
+      "draws": 18,
+      "losses": 4,
+      "score_points": 187.0,
+      "score": 93.5,
+      "seconds": 0.155,
+      "terminations": {
+        "white_win": 88,
+        "draw_repetition": 6,
+        "black_win": 94,
+        "draw_insufficient": 6,
+        "draw_stalemate": 5,
+        "draw_maxply": 1
+      }
+    },
+    {
+      "side_a": "ab-d1-e25",
+      "side_b": "greedy-1ply",
+      "games": 200,
+      "wins": 131,
+      "draws": 51,
+      "losses": 18,
+      "score_points": 156.5,
+      "score": 78.25,
+      "seconds": 0.147,
+      "terminations": {
+        "white_win": 77,
+        "draw_repetition": 37,
+        "black_win": 72,
+        "draw_maxply": 4,
+        "draw_stalemate": 8,
+        "draw_insufficient": 2
+      }
+    },
+    {
+      "side_a": "ab-d1",
+      "side_b": "greedy-1ply",
+      "games": 200,
+      "wins": 197,
+      "draws": 1,
+      "losses": 2,
+      "score_points": 197.5,
+      "score": 98.75,
+      "seconds": 0.111,
+      "terminations": {
+        "white_win": 97,
+        "black_win": 102,
+        "draw_maxply": 1
+      }
+    },
+    {
+      "side_a": "ab-d1",
+      "side_b": "ab-d1-e25",
+      "games": 200,
+      "wins": 185,
+      "draws": 5,
+      "losses": 10,
+      "score_points": 187.5,
+      "score": 93.75,
+      "seconds": 0.172,
+      "terminations": {
+        "white_win": 98,
+        "draw_repetition": 4,
+        "black_win": 97,
+        "draw_maxply": 1
+      }
+    },
+    {
+      "side_a": "ab-d2",
+      "side_b": "ab-d1-e25",
+      "games": 200,
+      "wins": 200,
+      "draws": 0,
+      "losses": 0,
+      "score_points": 200.0,
+      "score": 100.0,
+      "seconds": 0.542,
+      "terminations": {
+        "white_win": 100,
+        "black_win": 100
+      }
+    },
+    {
+      "side_a": "ab-d2",
+      "side_b": "ab-d1",
+      "games": 200,
+      "wins": 147,
+      "draws": 43,
+      "losses": 10,
+      "score_points": 168.5,
+      "score": 84.25,
+      "seconds": 0.724,
+      "terminations": {
+        "draw_50move": 2,
+        "white_win": 84,
+        "draw_repetition": 19,
+        "draw_maxply": 22,
+        "black_win": 73
+      }
+    },
+    {
+      "side_a": "ab-d3",
+      "side_b": "ab-d1",
+      "games": 200,
+      "wins": 173,
+      "draws": 21,
+      "losses": 6,
+      "score_points": 183.5,
+      "score": 91.75,
+      "seconds": 2.78,
+      "terminations": {
+        "black_win": 89,
+        "white_win": 90,
+        "draw_maxply": 8,
+        "draw_repetition": 12,
+        "draw_50move": 1
+      }
+    },
+    {
+      "side_a": "ab-d3",
+      "side_b": "ab-d2",
+      "games": 200,
+      "wins": 149,
+      "draws": 42,
+      "losses": 9,
+      "score_points": 170.0,
+      "score": 85.0,
+      "seconds": 2.863,
+      "terminations": {
+        "white_win": 82,
+        "draw_maxply": 20,
+        "draw_repetition": 19,
+        "black_win": 76,
+        "draw_50move": 1,
+        "draw_insufficient": 2
+      }
+    },
+    {
+      "side_a": "sf-elo1320",
+      "side_b": "greedy-1ply",
+      "games": 100,
+      "wins": 88,
+      "draws": 10,
+      "losses": 2,
+      "score_points": 93.0,
+      "score": 93.0,
+      "seconds": 8.094,
+      "terminations": {
+        "draw_stalemate": 1,
+        "draw_repetition": 8,
+        "white_win": 42,
+        "draw_maxply": 1,
+        "black_win": 48
+      }
+    },
+    {
+      "side_a": "sf-elo1320",
+      "side_b": "ab-d1-e25",
+      "games": 100,
+      "wins": 78,
+      "draws": 13,
+      "losses": 9,
+      "score_points": 84.5,
+      "score": 84.5,
+      "seconds": 10.496,
+      "terminations": {
+        "white_win": 39,
+        "draw_repetition": 7,
+        "black_win": 48,
+        "draw_maxply": 6
+      }
+    },
+    {
+      "side_a": "sf-elo1320",
+      "side_b": "ab-d1",
+      "games": 100,
+      "wins": 27,
+      "draws": 7,
+      "losses": 66,
+      "score_points": 30.5,
+      "score": 30.5,
+      "seconds": 10.062,
+      "terminations": {
+        "white_win": 53,
+        "black_win": 40,
+        "draw_repetition": 4,
+        "draw_maxply": 3
+      }
+    },
+    {
+      "side_a": "sf-elo1320",
+      "side_b": "ab-d2",
+      "games": 100,
+      "wins": 7,
+      "draws": 7,
+      "losses": 86,
+      "score_points": 10.5,
+      "score": 10.5,
+      "seconds": 9.457,
+      "terminations": {
+        "white_win": 46,
+        "black_win": 47,
+        "draw_maxply": 3,
+        "draw_repetition": 4
+      }
+    },
+    {
+      "side_a": "sf-elo1600",
+      "side_b": "ab-d1",
+      "games": 100,
+      "wins": 66,
+      "draws": 16,
+      "losses": 18,
+      "score_points": 74.0,
+      "score": 74.0,
+      "seconds": 10.963,
+      "terminations": {
+        "white_win": 43,
+        "draw_repetition": 9,
+        "black_win": 41,
+        "draw_maxply": 7
+      }
+    },
+    {
+      "side_a": "sf-elo1600",
+      "side_b": "ab-d2",
+      "games": 100,
+      "wins": 42,
+      "draws": 26,
+      "losses": 32,
+      "score_points": 55.0,
+      "score": 55.0,
+      "seconds": 13.168,
+      "terminations": {
+        "black_win": 39,
+        "white_win": 35,
+        "draw_maxply": 13,
+        "draw_insufficient": 3,
+        "draw_repetition": 10
+      }
+    },
+    {
+      "side_a": "sf-elo1600",
+      "side_b": "ab-d3",
+      "games": 100,
+      "wins": 35,
+      "draws": 9,
+      "losses": 56,
+      "score_points": 39.5,
+      "score": 39.5,
+      "seconds": 12.461,
+      "terminations": {
+        "black_win": 56,
+        "draw_maxply": 5,
+        "white_win": 35,
+        "draw_repetition": 4
+      }
+    },
+    {
+      "side_a": "sf-elo1600",
+      "side_b": "sf-elo1320",
+      "games": 100,
+      "wins": 90,
+      "draws": 6,
+      "losses": 4,
+      "score_points": 93.0,
+      "score": 93.0,
+      "seconds": 22.021,
+      "terminations": {
+        "white_win": 46,
+        "draw_maxply": 5,
+        "black_win": 48,
+        "draw_repetition": 1
+      }
+    },
+    {
+      "side_a": "sf-elo1900",
+      "side_b": "ab-d2",
+      "games": 100,
+      "wins": 56,
+      "draws": 24,
+      "losses": 20,
+      "score_points": 68.0,
+      "score": 68.0,
+      "seconds": 11.996,
+      "terminations": {
+        "white_win": 42,
+        "draw_repetition": 14,
+        "draw_maxply": 10,
+        "black_win": 34
+      }
+    },
+    {
+      "side_a": "sf-elo1900",
+      "side_b": "ab-d3",
+      "games": 100,
+      "wins": 41,
+      "draws": 13,
+      "losses": 46,
+      "score_points": 47.5,
+      "score": 47.5,
+      "seconds": 15.465,
+      "terminations": {
+        "white_win": 47,
+        "black_win": 40,
+        "draw_repetition": 6,
+        "draw_maxply": 7
+      }
+    },
+    {
+      "side_a": "sf-elo1900",
+      "side_b": "sf-elo1600",
+      "games": 100,
+      "wins": 62,
+      "draws": 12,
+      "losses": 26,
+      "score_points": 68.0,
+      "score": 68.0,
+      "seconds": 27.049,
+      "terminations": {
+        "black_win": 37,
+        "white_win": 51,
+        "draw_maxply": 11,
+        "draw_repetition": 1
+      }
+    },
+    {
+      "side_a": "sf-n1000",
+      "side_b": "ab-d2",
+      "games": 100,
+      "wins": 82,
+      "draws": 18,
+      "losses": 0,
+      "score_points": 91.0,
+      "score": 91.0,
+      "seconds": 3.102,
+      "terminations": {
+        "white_win": 38,
+        "draw_repetition": 14,
+        "draw_maxply": 4,
+        "black_win": 44
+      }
+    },
+    {
+      "side_a": "sf-n1000",
+      "side_b": "ab-d3",
+      "games": 100,
+      "wins": 87,
+      "draws": 11,
+      "losses": 2,
+      "score_points": 92.5,
+      "score": 92.5,
+      "seconds": 4.667,
+      "terminations": {
+        "white_win": 45,
+        "draw_repetition": 9,
+        "draw_maxply": 2,
+        "black_win": 44
+      }
+    },
+    {
+      "side_a": "sf-n1000",
+      "side_b": "sf-elo1900",
+      "games": 100,
+      "wins": 95,
+      "draws": 4,
+      "losses": 1,
+      "score_points": 97.0,
+      "score": 97.0,
+      "seconds": 13.926,
+      "terminations": {
+        "white_win": 47,
+        "draw_repetition": 3,
+        "draw_maxply": 1,
+        "black_win": 49
+      }
+    }
+  ]
+}

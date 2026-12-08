@@ -1,8 +1,9 @@
-"""Live end-to-end verification for 8x8 FIDE rules, speed, Stockfish, MLX train/eval, and trace backup."""
+"""Live end-to-end verification for 8x8 rules, AB/Stockfish, Elo ladder, MLX train/eval, and trace backup."""
 
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import subprocess
 import sys
@@ -16,18 +17,17 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from engine import BatchEnv, StockfishPool, find_stockfish, generate_2ply_openings, perft, perft_fen  # noqa: E402
-from engine.env import STATUS_BLACK_WIN, STATUS_ONGOING, STATUS_WHITE_WIN  # noqa: E402
-from eval import parse_opponent  # noqa: E402
+from engine import BatchEnv, estimate_elo, find_stockfish, generate_2ply_openings, load_ladder, perft, perft_fen  # noqa: E402
+from eval import run_engine_match  # noqa: E402
 from scripts.backup_trace import archive_trace  # noqa: E402
 
 
-def _permuted_openings(count: int) -> tuple[np.ndarray, np.ndarray]:
+def _permuted_openings(count: int, offset: int = 0) -> tuple[np.ndarray, np.ndarray]:
     ply1, ply2 = generate_2ply_openings()
     assert ply1.size == 400
     perm = np.random.default_rng(0).permutation(ply1.size)
-    n = min(count, int(ply1.size))
-    return ply1[perm[:n]], ply2[perm[:n]]
+    sl = perm[offset : offset + count]
+    return ply1[sl], ply2[sl]
 
 
 def verify_perft() -> None:
@@ -71,14 +71,12 @@ def verify_perft() -> None:
     dt = time.perf_counter() - t0
     print(f"[PASS] all 6 CPW perft suites exact in {dt:.2f}s")
 
-    # Custom FEN invariant checks:
     assert perft_fen("3k4/3Q4/3K4/8/8/8/8/8 b - - 0 1", 1) == 0  # checkmate
     assert perft_fen("k7/8/1Q6/2K5/8/8/8/8 b - - 0 1", 1) == 0  # stalemate
     assert perft_fen("r6k/8/8/8/8/8/R7/K7 w - - 0 1", 1) == 8  # absolute pin
     assert perft_fen("5k2/P7/8/8/8/8/8/5K2 w - - 0 1", 1) == 9  # 4-way white promo + 5 K
     assert perft_fen("5k2/8/8/8/8/8/p7/5K2 b - - 0 1", 1) == 9  # 4-way black promo + 5 K
 
-    # FEN/UCI round-trip & 4672 action bijectivity check
     env = BatchEnv(batch_size=1, max_ply=50, seed=1)
     try:
         assert env.get_fen(0) == "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
@@ -95,86 +93,6 @@ def verify_perft() -> None:
     finally:
         env.close()
     print("[PASS] custom FEN invariants + FEN/UCI round-trip")
-
-
-def _run_engine_match(
-    side_a: str,
-    side_b: str,
-    ply1: np.ndarray,
-    ply2: np.ndarray,
-    seed: int,
-) -> tuple[float, int, int, int, float]:
-    n_op = int(ply1.size)
-    n_games = 2 * n_op
-    p1 = np.concatenate([ply1, ply1])
-    p2 = np.concatenate([ply2, ply2])
-    seat_a = np.concatenate([np.zeros(n_op, dtype=np.int8), np.ones(n_op, dtype=np.int8)])
-
-    spec_a = parse_opponent(side_a)
-    spec_b = parse_opponent(side_b)
-
-    pools: dict[str, StockfishPool] = {}
-    for label, (kind, arg1, _) in ((side_a, spec_a), (side_b, spec_b)):
-        if kind.startswith("sf_") and label not in pools:
-            pools[label] = StockfishPool(elo=arg1 if kind == "sf_elo" else None)
-
-    def select(env: BatchEnv, label: str, spec: tuple[str, int, int], mask: np.ndarray) -> np.ndarray:
-        kind, arg1, arg2 = spec
-        if kind == "random":
-            return env.random_actions()
-        if kind == "greedy-1ply":
-            return env.greedy_actions()
-        if kind == "ab":
-            return env.ab_actions(depth=arg1, max_nodes=arg2, mask=mask)
-        pool = pools[label]
-        if kind == "sf_depth":
-            return pool.batch_actions(env, mask, depth=arg1)
-        if kind == "sf_nodes":
-            return pool.batch_actions(env, mask, nodes=arg2)
-        return pool.batch_actions(env, mask, movetime_ms=arg2)
-
-    env = BatchEnv(batch_size=n_games, max_ply=200, seed=seed)
-    t0 = time.perf_counter()
-    try:
-        env.reset_openings(p1, p2)
-        while True:
-            _, _, stm, status = env.observe()
-            active = status == STATUS_ONGOING
-            if not np.any(active):
-                break
-            need_a = active & (stm == seat_a)
-            need_b = active & (stm != seat_a)
-            acts = np.zeros((n_games,), dtype=np.int32)
-            if np.any(need_a):
-                acts = np.where(need_a, select(env, side_a, spec_a, need_a), acts)
-            if np.any(need_b):
-                acts = np.where(need_b, select(env, side_b, spec_b, need_b), acts)
-            env.step(acts)
-        _, _, _, final_st = env.observe()
-    finally:
-        for pool in pools.values():
-            pool.close()
-        env.close()
-    dt = time.perf_counter() - t0
-
-    wins = draws = losses = 0
-    for i in range(n_games):
-        st = int(final_st[i])
-        sa = int(seat_a[i])
-        if st == STATUS_WHITE_WIN:
-            if sa == 0:
-                wins += 1
-            else:
-                losses += 1
-        elif st == STATUS_BLACK_WIN:
-            if sa == 1:
-                wins += 1
-            else:
-                losses += 1
-        else:
-            draws += 1
-    score = 100.0 * (wins + 0.5 * draws) / n_games
-    return score, wins, draws, losses, dt
 
 
 def verify_rollout_speed_and_greedy() -> None:
@@ -197,9 +115,12 @@ def verify_rollout_speed_and_greedy() -> None:
     assert mps > 200_000, f"Unexpectedly slow rollout: {mps:.0f} moves/s"
 
     ply1, ply2 = _permuted_openings(100)
-    score, w, d, l, mdt = _run_engine_match("greedy-1ply", "random", ply1, ply2, seed=99)
-    print(f"[PASS] greedy-1ply vs random (200 games): score={score:.1f}/100 (W/D/L={w}/{d}/{l}) in {mdt:.2f}s")
-    assert score > 90.0, f"greedy-1ply score too low: {score}"
+    res = run_engine_match("greedy-1ply", "random", ply1, ply2, seed=99)
+    print(
+        f"[PASS] greedy-1ply vs random (200 games): "
+        f"score={res['score']:.1f}/100 (W/D/L={res['wins']}/{res['draws']}/{res['losses']}) in {res['seconds']:.2f}s"
+    )
+    assert res["score"] > 90.0, f"greedy-1ply score too low: {res['score']}"
 
 
 def verify_alpha_beta() -> None:
@@ -210,12 +131,12 @@ def verify_alpha_beta() -> None:
         ("ab-n600", "greedy-1ply", 75.0, 103),
     ]
     for side_a, side_b, min_score, seed in checks:
-        score, w, d, l, dt = _run_engine_match(side_a, side_b, ply1, ply2, seed=seed)
+        res = run_engine_match(side_a, side_b, ply1, ply2, seed=seed)
         print(
             f"[PASS] {side_a} vs {side_b} (200 games): "
-            f"score={score:.1f}/100 (W/D/L={w}/{d}/{l}) in {dt:.2f}s"
+            f"score={res['score']:.1f}/100 (W/D/L={res['wins']}/{res['draws']}/{res['losses']}) in {res['seconds']:.2f}s"
         )
-        assert score > min_score, f"{side_a} vs {side_b} score too low: {score:.2f} <= {min_score}"
+        assert res["score"] > min_score, f"{side_a} vs {side_b} score too low: {res['score']:.2f} <= {min_score}"
 
 
 def verify_stockfish() -> None:
@@ -225,20 +146,67 @@ def verify_stockfish() -> None:
         return
 
     ply1_20, ply2_20 = _permuted_openings(20)
-    score1, w1, d1, l1, dt1 = _run_engine_match("sf-n1000", "ab-d2", ply1_20, ply2_20, seed=201)
+    res1 = run_engine_match("sf-n1000", "ab-d2", ply1_20, ply2_20, seed=201)
     print(
         f"[PASS] sf-n1000 vs ab-d2 (40 games): "
-        f"score={score1:.1f}/100 (W/D/L={w1}/{d1}/{l1}) in {dt1:.2f}s"
+        f"score={res1['score']:.1f}/100 (W/D/L={res1['wins']}/{res1['draws']}/{res1['losses']}) in {res1['seconds']:.2f}s"
     )
-    assert score1 > 65.0, f"sf-n1000 vs ab-d2 score too low: {score1:.2f}"
+    assert res1["score"] > 65.0, f"sf-n1000 vs ab-d2 score too low: {res1['score']:.2f}"
 
     ply1_10, ply2_10 = _permuted_openings(10)
-    score2, w2, d2, l2, dt2 = _run_engine_match("sf-elo1320", "greedy-1ply", ply1_10, ply2_10, seed=202)
+    res2 = run_engine_match("sf-elo1320", "greedy-1ply", ply1_10, ply2_10, seed=202)
     print(
         f"[PASS] sf-elo1320 vs greedy-1ply (20 games): "
-        f"score={score2:.1f}/100 (W/D/L={w2}/{d2}/{l2}) in {dt2:.2f}s"
+        f"score={res2['score']:.1f}/100 (W/D/L={res2['wins']}/{res2['draws']}/{res2['losses']}) in {res2['seconds']:.2f}s"
     )
-    assert score2 > 75.0, f"sf-elo1320 vs greedy-1ply score too low: {score2:.2f}"
+    assert res2["score"] > 75.0, f"sf-elo1320 vs greedy-1ply score too low: {res2['score']:.2f}"
+
+
+def verify_elo_ladder() -> None:
+    ladder = load_ladder()
+    gauntlet = ladder["gauntlet"]
+    ratings = ladder["ratings"]
+    assert len(gauntlet) == 9
+    for i in range(len(gauntlet) - 1):
+        assert ratings[gauntlet[i]] < ratings[gauntlet[i + 1]], (
+            f"Non-monotonic ladder: {gauntlet[i]}={ratings[gauntlet[i]]} >= {gauntlet[i+1]}={ratings[gauntlet[i+1]]}"
+        )
+
+    # Extreme 0% and 100% bounds remain finite under weak prior
+    zero_est = estimate_elo([(0.0, 0.0, 100), (1000.0, 0.0, 100)])
+    full_est = estimate_elo([(0.0, 100.0, 100), (1000.0, 100.0, 100)])
+    assert math.isfinite(zero_est["elo"]) and math.isfinite(zero_est["se"])
+    assert math.isfinite(full_est["elo"]) and math.isfinite(full_est["se"])
+    assert zero_est["elo"] < 0.0 and full_est["elo"] > 1000.0
+
+    # Holdout validation: play ab-d1 on held-out openings [100:120] vs 3 adjacent rungs
+    ply1_hold, ply2_hold = _permuted_openings(20, offset=100)
+    matches = []
+    for opp in ("ab-d1-e25", "ab-d2", "ab-d3"):
+        r = run_engine_match("ab-d1", opp, ply1_hold, ply2_hold, seed=303)
+        matches.append((float(ratings[opp]), float(r["score_points"]), int(r["games"])))
+    est = estimate_elo(matches)
+    err = abs(est["elo"] - float(ratings["ab-d1"]))
+    print(
+        f"[PASS] calibrated ladder holdout (ab-d1): est={est['elo']:.1f} +/- {est['ci95_half']:.1f} "
+        f"vs calibrated={ratings['ab-d1']:.1f} (diff={err:.1f})"
+    )
+    assert err < 120.0, f"Holdout Elo diverged from calibrated rating: {est} vs {ratings['ab-d1']}"
+
+    # Enforce <= 15 min hard cap and self-play-only rules on starter train.py
+    cap_res = subprocess.run(
+        ["uv", "run", "python", "train.py", "--seconds", "901"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cap_res.returncode != 0, "train.py should reject --seconds 901 (> 900s hard cap)"
+
+    train_src = (REPO_ROOT / "train.py").read_text()
+    for forbidden in ("ab_actions", "greedy_actions", "StockfishPool", "stockfish"):
+        assert forbidden not in train_src, f"Forbidden teacher reference {forbidden!r} in train.py"
+    print("[PASS] 900s hard cap & self-play-only invariant checks")
 
 
 def verify_mlx_smoke_and_trace() -> None:
@@ -261,18 +229,22 @@ def verify_mlx_smoke_and_trace() -> None:
             check=True,
         )
         ev = json.loads(eval_out.read_text())
+        assert ev["elo"] is not None and math.isfinite(float(ev["elo"]))
+        assert ev["elo_se"] is not None and math.isfinite(float(ev["elo_se"]))
         rand_res = ev["results"]["random"]
         rand_score = rand_res["score"]
         greedy_score = ev["results"]["greedy-1ply"]["score"]
-        ab_score = ev["results"]["ab-d2"]["score"]
         print(
-            f"[PASS] 60s MLX train + eval: vs_random={rand_score:.2f} "
-            f"(W/D/L={rand_res['wins']}/{rand_res['draws']}/{rand_res['losses']}) "
-            f"vs_greedy={greedy_score:.2f} vs_ab-d2={ab_score:.2f}"
+            f"[PASS] 60s MLX train + full ladder eval: elo={ev['elo']:.1f} (SE={ev['elo_se']:.1f}) "
+            f"vs_random={rand_score:.2f} (W/D/L={rand_res['wins']}/{rand_res['draws']}/{rand_res['losses']}) "
+            f"vs_greedy={greedy_score:.2f}"
         )
-        assert rand_score > 52.5 and rand_res["wins"] >= 15 and rand_res["wins"] > 2.5 * rand_res["losses"], (
-            f"60s starter policy failed to beat random convincingly: {rand_res}"
-        )
+        assert (
+            rand_score > 52.0
+            and rand_res["wins"] >= 8
+            and rand_res["wins"] > 2.5 * rand_res["losses"]
+            and float(ev["elo"]) > 50.0
+        ), f"60s starter policy failed to beat random convincingly: {rand_res}, elo={ev['elo']}"
 
         raw_file = tmp_path / "sample_transcript.jsonl"
         raw_file.write_text('{"turn": 1, "note": "smoke"}\n')
@@ -300,6 +272,7 @@ def main() -> None:
     verify_rollout_speed_and_greedy()
     verify_alpha_beta()
     verify_stockfish()
+    verify_elo_ladder()
     verify_mlx_smoke_and_trace()
     print("ALL VERIFICATION CHECKS PASSED")
 

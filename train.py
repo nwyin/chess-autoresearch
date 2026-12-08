@@ -21,6 +21,7 @@ from engine.env import (
 )
 from model import PolicyNet, count_params, save_weights
 
+MAX_TRAIN_SECONDS = 900.0
 PIECE_MAT_WEIGHTS = np.array([1.0, 3.0, 3.0, 5.0, 9.0, 0.0], dtype=np.float32)
 
 
@@ -70,6 +71,7 @@ def _git_meta(repo_root: Path, run_dir: Path) -> dict:
         "git_branch": branch,
         "dirty": dirty,
         "device": str(mx.default_device()),
+        "train_seconds_cap": MAX_TRAIN_SECONDS,
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -98,6 +100,9 @@ def main() -> None:
     cfg = json.loads(Path(args.config).read_text())
     if args.seconds is not None:
         cfg["train_seconds"] = float(args.seconds)
+    assert 0.0 < float(cfg["train_seconds"]) <= MAX_TRAIN_SECONDS, (
+        f"train_seconds={cfg['train_seconds']} exceeds hard cap {MAX_TRAIN_SECONDS}s"
+    )
     if args.tag is not None:
         cfg["tag"] = args.tag
 

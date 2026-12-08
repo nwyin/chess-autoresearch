@@ -1,7 +1,10 @@
-.PHONY: build verify train eval
+.PHONY: build calibrate verify train eval
 
 build:
 	uv run python engine/build.py
+
+calibrate: build
+	uv run python scripts/calibrate_ladder.py
 
 verify: build
 	uv run python scripts/verify.py

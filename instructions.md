@@ -1,4 +1,4 @@
-# 8x8 Standard Chess
+# 8x8 Standard Chess Autoresearch
 
 ## Rules
 - Full FIDE 8x8 Standard Chess (`rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1`), including castling, double pawn push, en passant, and 4-way promotions (`Q/R/B/N`).
@@ -16,11 +16,16 @@
   - planes `56..63`: 8 knight jumps
   - planes `64..72`: 3 directions (`df in {-1, 0, +1}`) × 3 underpromotions (`N, B, R`)
 
-## Editable Files & Evaluation Contract
-- You may edit `model.py`, `train.py`, and `config.json`. Do not edit `engine/` or `eval.py`.
-- `eval.py` evaluates `PolicyNet` in `model.py` using strictly **1 forward pass per move**:
-  `logits = model(obs)` -> `(B, 4672)` masked `argmax`.
-- Evaluation opponents: `random`, `greedy-1ply`, `ab-d<K>`, `ab-n<N>`, `ab-d<K>-n<N>`, and Stockfish (`sf-d<K>`, `sf-n<N>`, `sf-elo<1320..3190>`), seat-paired across permuted legal 2-ply openings (`score = 100 * (W + 0.5 * D) / N`).
+## Research Budgets & Constraints
+- **Outer session budget**: 2 hours wall-clock.
+- **Inner training budget**: hard ceiling of **<= 15 minutes (900s)** per `train.py` run (shorter probes are allowed; every run must train from scratch from random initialization with **no weight carry-over** across runs).
+- **Self-play / `BatchEnv` only**: during training, you may use `BatchEnv` (`reset`, `observe`, `step`, `random_actions`) and your own self-play / search / algorithms. You are **forbidden** from calling `greedy_actions`, `ab_actions`, `StockfishPool`, external chess engines, external datasets, opening books, or pretrained weights during training.
+- **Editable files**: `model.py`, `train.py`, and `config.json`. Do not edit `engine/` or `eval.py`.
+- **1-forward-pass evaluation contract**: `eval.py` evaluates `PolicyNet` in `model.py` using strictly **1 forward pass per move**: `logits = model(obs)` -> `(B, 4672)` masked `argmax`.
+
+## Objective Signal (`elo`)
+- `eval.py` plays **100 color-paired games** (50 legal 2-ply openings as White and Black) against each rung of the calibrated 9-rung ladder in `engine/ladder.json` (`random`, `greedy-e60`, `greedy-e30`, `greedy-1ply`, `ab-d1-e25`, `ab-d1`, `ab-d2`, `ab-d3`, `sf-n1000`).
+- Outcomes are fit via Bradley-Terry / Elo MLE anchored to Stockfish's `UCI_Elo` scale, reporting `elo +/- ci95_half` (`95% CI`). Maximize `elo`.
 
 ## Commands
 - Train: `uv run python train.py`
