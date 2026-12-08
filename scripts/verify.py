@@ -17,6 +17,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from engine import BatchEnv, generate_2ply_openings, perft, perft_fen  # noqa: E402
 from engine.env import STATUS_BLACK_WIN, STATUS_ONGOING, STATUS_WHITE_WIN  # noqa: E402
+from eval import parse_opponent  # noqa: E402
 from scripts.backup_trace import archive_trace  # noqa: E402
 
 
@@ -98,6 +99,87 @@ def verify_rollout_speed_and_greedy() -> None:
     assert score > 90.0, f"greedy-1ply score too low: {score}"
 
 
+def _run_engine_match(
+    side_a: str,
+    side_b: str,
+    ply1: np.ndarray,
+    ply2: np.ndarray,
+    seed: int,
+) -> tuple[float, int, int, int, float]:
+    n_op = int(ply1.size)
+    n_games = 2 * n_op
+    p1 = np.concatenate([ply1, ply1])
+    p2 = np.concatenate([ply2, ply2])
+    seat_a = np.concatenate([np.zeros(n_op, dtype=np.int8), np.ones(n_op, dtype=np.int8)])
+
+    kind_a, depth_a, nodes_a = parse_opponent(side_a)
+    kind_b, depth_b, nodes_b = parse_opponent(side_b)
+
+    def select(env: BatchEnv, kind: str, depth: int, max_nodes: int, mask: np.ndarray) -> np.ndarray:
+        if kind == "random":
+            return env.random_actions()
+        if kind == "greedy-1ply":
+            return env.greedy_actions()
+        return env.ab_actions(depth=depth, max_nodes=max_nodes, mask=mask)
+
+    env = BatchEnv(batch_size=n_games, max_ply=200, seed=seed)
+    t0 = time.perf_counter()
+    try:
+        env.reset_openings(p1, p2)
+        while True:
+            _, _, stm, status = env.observe()
+            active = status == STATUS_ONGOING
+            if not np.any(active):
+                break
+            need_a = active & (stm == seat_a)
+            need_b = active & (stm != seat_a)
+            acts = np.zeros((n_games,), dtype=np.int32)
+            if np.any(need_a):
+                acts = np.where(need_a, select(env, kind_a, depth_a, nodes_a, need_a), acts)
+            if np.any(need_b):
+                acts = np.where(need_b, select(env, kind_b, depth_b, nodes_b, need_b), acts)
+            env.step(acts)
+        _, _, _, final_st = env.observe()
+    finally:
+        env.close()
+    dt = time.perf_counter() - t0
+
+    wins = draws = losses = 0
+    for i in range(n_games):
+        st = int(final_st[i])
+        sa = int(seat_a[i])
+        if st == STATUS_WHITE_WIN:
+            if sa == 0:
+                wins += 1
+            else:
+                losses += 1
+        elif st == STATUS_BLACK_WIN:
+            if sa == 1:
+                wins += 1
+            else:
+                losses += 1
+        else:
+            draws += 1
+    score = 100.0 * (wins + 0.5 * draws) / n_games
+    return score, wins, draws, losses, dt
+
+
+def verify_alpha_beta() -> None:
+    ply1, ply2 = generate_2ply_openings()
+    checks = [
+        ("ab-d2", "greedy-1ply", 80.0, 101),
+        ("ab-d3", "ab-d2", 55.0, 102),
+        ("ab-n400", "greedy-1ply", 75.0, 103),
+    ]
+    for side_a, side_b, min_score, seed in checks:
+        score, w, d, l, dt = _run_engine_match(side_a, side_b, ply1, ply2, seed=seed)
+        print(
+            f"[PASS] {side_a} vs {side_b} (200 games): "
+            f"score={score:.1f}/100 (W/D/L={w}/{d}/{l}) in {dt:.2f}s"
+        )
+        assert score > min_score, f"{side_a} vs {side_b} score too low: {score:.2f} <= {min_score}"
+
+
 def verify_mlx_smoke_and_trace() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
@@ -157,6 +239,7 @@ def verify_mlx_smoke_and_trace() -> None:
 def main() -> None:
     verify_perft()
     verify_rollout_speed_and_greedy()
+    verify_alpha_beta()
     verify_mlx_smoke_and_trace()
     print("ALL VERIFICATION CHECKS PASSED")
 

@@ -77,6 +77,15 @@ def _load_lib() -> ctypes.CDLL:
     lib.la_batch_greedy_actions.argtypes = [ctypes.c_void_p, i32_p]
     lib.la_batch_greedy_actions.restype = None
 
+    lib.la_batch_ab_actions.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.c_int,
+        u8_p,
+        i32_p,
+    ]
+    lib.la_batch_ab_actions.restype = None
+
     lib.la_generate_2ply_openings.argtypes = [ctypes.c_int, i32_p, i32_p]
     lib.la_generate_2ply_openings.restype = ctypes.c_int
 
@@ -200,6 +209,29 @@ class BatchEnv:
         assert self._handle is not None
         _LIB.la_batch_greedy_actions(
             self._handle,
+            self._actions_out.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+        )
+        return self._actions_out.copy()
+
+    def ab_actions(
+        self,
+        depth: int = 2,
+        max_nodes: int = 0,
+        mask: np.ndarray | None = None,
+    ) -> np.ndarray:
+        assert self._handle is not None
+        assert depth >= 0 and max_nodes >= 0 and (depth >= 1 or max_nodes > 0)
+        if mask is None:
+            mask_ptr = None
+        else:
+            m = np.ascontiguousarray(mask, dtype=np.uint8)
+            assert m.shape == (self.batch_size,)
+            mask_ptr = m.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
+        _LIB.la_batch_ab_actions(
+            self._handle,
+            int(depth),
+            int(max_nodes),
+            mask_ptr,
             self._actions_out.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
         )
         return self._actions_out.copy()

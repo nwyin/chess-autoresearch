@@ -734,6 +734,317 @@ void la_batch_greedy_actions(BatchHandle *h, int32_t *actions_out) {
     }
 }
 
+#define AB_INF 1000000
+#define AB_MATE 900000
+#define MAX_SEARCH_DEPTH 16
+#define MAX_QPLY 8
+#define MAX_SEARCH_PATH (MAX_HIST + MAX_SEARCH_DEPTH + 4)
+
+static const int PIECE_CP[5] = {100, 300, 500, 900, 0};
+
+static int eval_board_cp(const Board *b) {
+    static const int PAWN_RANK_BONUS[6] = {0, 0, 8, 18, 35, 0};
+    const uint64_t center4 = (1ULL << 14) | (1ULL << 15) | (1ULL << 20) | (1ULL << 21);
+    int us = b->stm;
+    int them = us ^ 1;
+    int score = 0;
+
+    for (int p = 0; p < 4; p++) {
+        score += PIECE_CP[p] * __builtin_popcountll(b->bb[us][p]);
+        score -= PIECE_CP[p] * __builtin_popcountll(b->bb[them][p]);
+    }
+
+    uint64_t mp = b->bb[us][PAWN];
+    while (mp) {
+        int sq = __builtin_ctzll(mp);
+        mp &= mp - 1;
+        int cr = (us == WHITE) ? (sq / 6) : (5 - (sq / 6));
+        score += PAWN_RANK_BONUS[cr];
+    }
+    uint64_t op = b->bb[them][PAWN];
+    while (op) {
+        int sq = __builtin_ctzll(op);
+        op &= op - 1;
+        int cr = (them == WHITE) ? (sq / 6) : (5 - (sq / 6));
+        score -= PAWN_RANK_BONUS[cr];
+    }
+
+    uint64_t mn = b->bb[us][KNIGHT];
+    while (mn) {
+        int sq = __builtin_ctzll(mn);
+        mn &= mn - 1;
+        int r = sq / 6, f = sq % 6;
+        if ((1ULL << sq) & center4) score += 14;
+        else if (r == 0 || r == 5 || f == 0 || f == 5) score -= 10;
+        else score += 4;
+    }
+    uint64_t on = b->bb[them][KNIGHT];
+    while (on) {
+        int sq = __builtin_ctzll(on);
+        on &= on - 1;
+        int r = sq / 6, f = sq % 6;
+        if ((1ULL << sq) & center4) score -= 14;
+        else if (r == 0 || r == 5 || f == 0 || f == 5) score += 10;
+        else score -= 4;
+    }
+
+    uint64_t our_nonking = b->occ[us] ^ b->bb[us][KING];
+    uint64_t their_nonking = b->occ[them] ^ b->bb[them][KING];
+    score += 8 * __builtin_popcountll(our_nonking & center4);
+    score -= 8 * __builtin_popcountll(their_nonking & center4);
+    return score;
+}
+
+static int score_move(const Board *b, Move m) {
+    const uint64_t center4 = (1ULL << 14) | (1ULL << 15) | (1ULL << 20) | (1ULL << 21);
+    int us = b->stm;
+    int them = us ^ 1;
+    int score = 0;
+
+    if (m.promo == QUEEN) score += 8000;
+    else if (m.promo != 0) score += 4000;
+
+    if (b->occ[them] & (1ULL << m.to)) {
+        int victim = find_piece_at(b, them, m.to);
+        int attacker = find_piece_at(b, us, m.from);
+        score += 1000 + 10 * PIECE_CP[victim] - PIECE_CP[attacker];
+    } else if (center4 & (1ULL << m.to)) {
+        score += 10;
+    }
+    return score;
+}
+
+static inline void pick_best_move(Move *moves, int *scores, int n, int start) {
+    int best_i = start;
+    int best_s = scores[start];
+    for (int i = start + 1; i < n; i++) {
+        if (scores[i] > best_s) {
+            best_s = scores[i];
+            best_i = i;
+        }
+    }
+    if (best_i != start) {
+        Move tm = moves[start];
+        moves[start] = moves[best_i];
+        moves[best_i] = tm;
+        int ts = scores[start];
+        scores[start] = scores[best_i];
+        scores[best_i] = ts;
+    }
+}
+
+typedef struct {
+    uint64_t nodes;
+    uint64_t max_nodes;
+    int aborted;
+    uint64_t path_hashes[MAX_SEARCH_PATH];
+    int path_len;
+} SearchCtx;
+
+static inline int is_search_repetition(const SearchCtx *ctx, uint64_t hash) {
+    for (int i = ctx->path_len - 2; i >= 0; i -= 2) {
+        if (ctx->path_hashes[i] == hash) return 1;
+    }
+    return 0;
+}
+
+static int qsearch(const Board *b, int alpha, int beta, int ply, int qply, SearchCtx *ctx) {
+    ctx->nodes++;
+    if (ctx->max_nodes > 0 && ctx->nodes >= ctx->max_nodes) {
+        ctx->aborted = 1;
+        return 0;
+    }
+    if (qply >= MAX_QPLY) {
+        return eval_board_cp(b);
+    }
+
+    int us = b->stm;
+    int them = us ^ 1;
+    int check = in_check(b, us);
+    if (!check) {
+        int stand_pat = eval_board_cp(b);
+        if (stand_pat >= beta) return beta;
+        if (stand_pat > alpha) alpha = stand_pat;
+    }
+
+    Move all_moves[MAX_LEGAL_MOVES];
+    int n_all = gen_legal_moves(b, all_moves);
+    if (n_all == 0) {
+        return check ? (-AB_MATE + ply) : 0;
+    }
+
+    Move cands[MAX_LEGAL_MOVES];
+    int scores[MAX_LEGAL_MOVES];
+    int n_cand = 0;
+    for (int i = 0; i < n_all; i++) {
+        Move m = all_moves[i];
+        if (check || (b->occ[them] & (1ULL << m.to)) || m.promo == QUEEN) {
+            cands[n_cand] = m;
+            scores[n_cand] = score_move(b, m);
+            n_cand++;
+        }
+    }
+
+    for (int i = 0; i < n_cand; i++) {
+        pick_best_move(cands, scores, n_cand, i);
+        Board next = *b;
+        apply_board_move(&next, cands[i], NULL, NULL);
+        int sc = -qsearch(&next, -beta, -alpha, ply + 1, qply + 1, ctx);
+        if (ctx->aborted) return 0;
+        if (sc >= beta) return beta;
+        if (sc > alpha) alpha = sc;
+    }
+    return alpha;
+}
+
+static int negamax(const Board *b, int depth, int alpha, int beta, int ply, SearchCtx *ctx) {
+    ctx->nodes++;
+    if (ctx->max_nodes > 0 && ctx->nodes >= ctx->max_nodes) {
+        ctx->aborted = 1;
+        return 0;
+    }
+    if (ply > 0 && is_insufficient_material(b)) {
+        return 0;
+    }
+    if (depth <= 0) {
+        return qsearch(b, alpha, beta, ply, 0, ctx);
+    }
+
+    Move moves[MAX_LEGAL_MOVES];
+    int n = gen_legal_moves(b, moves);
+    if (n == 0) {
+        return in_check(b, b->stm) ? (-AB_MATE + ply) : 0;
+    }
+
+    int scores[MAX_LEGAL_MOVES];
+    for (int i = 0; i < n; i++) {
+        scores[i] = score_move(b, moves[i]);
+    }
+
+    int best = -AB_INF;
+    for (int i = 0; i < n; i++) {
+        pick_best_move(moves, scores, n, i);
+        Board next = *b;
+        apply_board_move(&next, moves[i], NULL, NULL);
+        uint64_t nh = compute_zobrist(&next);
+        int sc;
+        if (is_search_repetition(ctx, nh)) {
+            sc = 0;
+        } else {
+            assert(ctx->path_len < MAX_SEARCH_PATH);
+            ctx->path_hashes[ctx->path_len++] = nh;
+            sc = -negamax(&next, depth - 1, -beta, -alpha, ply + 1, ctx);
+            ctx->path_len--;
+        }
+        if (ctx->aborted) return 0;
+        if (sc > best) best = sc;
+        if (sc > alpha) alpha = sc;
+        if (alpha >= beta) break;
+    }
+    return best;
+}
+
+void la_batch_ab_actions(BatchHandle *h, int depth, int max_nodes,
+                         const uint8_t *mask, int32_t *actions_out) {
+    assert(depth >= 0 && max_nodes >= 0 && (depth >= 1 || max_nodes > 0));
+    int target_depth = (max_nodes == 0) ? depth : (depth > 0 ? depth : MAX_SEARCH_DEPTH);
+    if (target_depth > MAX_SEARCH_DEPTH) target_depth = MAX_SEARCH_DEPTH;
+
+    for (int i = 0; i < h->n; i++) {
+        const GameState *g = &h->games[i];
+        if ((mask != NULL && mask[i] == 0) || g->status != STATUS_ONGOING || g->num_legal == 0) {
+            actions_out[i] = 0;
+            continue;
+        }
+        if (g->num_legal == 1) {
+            actions_out[i] = move_to_action(g->legal_moves[0], g->board.stm);
+            continue;
+        }
+
+        int n = g->num_legal;
+        Move root_moves[MAX_LEGAL_MOVES];
+        for (int m = 0; m < n; m++) {
+            root_moves[m] = g->legal_moves[m];
+        }
+        for (int m = n - 1; m > 0; m--) {
+            int j = (int)(splitmix64(&h->rng) % (uint64_t)(m + 1));
+            Move tmp = root_moves[m];
+            root_moves[m] = root_moves[j];
+            root_moves[j] = tmp;
+        }
+
+        SearchCtx ctx;
+        ctx.nodes = 0;
+        ctx.max_nodes = (uint64_t)max_nodes;
+        ctx.aborted = 0;
+        assert(g->hist_len <= MAX_HIST);
+        memcpy(ctx.path_hashes, g->hash_history, (size_t)g->hist_len * sizeof(uint64_t));
+
+        Move best_move = root_moves[0];
+        int start_depth = (max_nodes > 0) ? 1 : target_depth;
+
+        for (int d = start_depth; d <= target_depth; d++) {
+            ctx.path_len = g->hist_len;
+            int root_scores[MAX_LEGAL_MOVES];
+            for (int m = 0; m < n; m++) {
+                if (root_moves[m].from == best_move.from &&
+                    root_moves[m].to == best_move.to &&
+                    root_moves[m].promo == best_move.promo) {
+                    root_scores[m] = 1000000;
+                } else {
+                    root_scores[m] = score_move(&g->board, root_moves[m]);
+                }
+            }
+
+            int alpha = -AB_INF;
+            int beta = AB_INF;
+            int iter_best_score = -AB_INF;
+            Move iter_best_move = root_moves[0];
+            int searched_any = 0;
+
+            for (int m = 0; m < n; m++) {
+                pick_best_move(root_moves, root_scores, n, m);
+                Board next = g->board;
+                apply_board_move(&next, root_moves[m], NULL, NULL);
+                uint64_t nh = compute_zobrist(&next);
+                int sc;
+                if (is_search_repetition(&ctx, nh)) {
+                    sc = 0;
+                } else {
+                    assert(ctx.path_len < MAX_SEARCH_PATH);
+                    ctx.path_hashes[ctx.path_len++] = nh;
+                    sc = -negamax(&next, d - 1, -beta, -alpha, 1, &ctx);
+                    ctx.path_len--;
+                }
+                if (ctx.aborted) break;
+                searched_any = 1;
+                if (sc > iter_best_score) {
+                    iter_best_score = sc;
+                    iter_best_move = root_moves[m];
+                }
+                if (sc > alpha) {
+                    alpha = sc;
+                }
+            }
+
+            if (!ctx.aborted) {
+                best_move = iter_best_move;
+            } else {
+                if (d == start_depth && searched_any) {
+                    best_move = iter_best_move;
+                }
+                break;
+            }
+
+            if (iter_best_score >= AB_MATE - 100) {
+                break;
+            }
+        }
+
+        actions_out[i] = move_to_action(best_move, g->board.stm);
+    }
+}
+
 int la_generate_2ply_openings(int max_openings, int32_t *ply1_out, int32_t *ply2_out) {
     la_init_tables();
     Board root;

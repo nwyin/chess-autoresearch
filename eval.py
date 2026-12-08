@@ -1,9 +1,10 @@
-"""Evaluate a pure 1-forward-pass PolicyNet against random and greedy-1ply."""
+"""Evaluate a pure 1-forward-pass PolicyNet against engine opponents."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,6 +23,32 @@ from engine.env import (
 from model import PolicyNet, count_params, load_weights
 
 
+def parse_opponent(name: str) -> tuple[str, int, int]:
+    if name in ("random", "greedy-1ply"):
+        return name, 0, 0
+    m = re.fullmatch(r"ab-d(\d+)", name)
+    if m:
+        depth = int(m.group(1))
+        if depth < 1:
+            raise ValueError(f"Invalid alpha-beta depth in opponent {name!r}")
+        return "ab", depth, 0
+    m = re.fullmatch(r"ab-n(\d+)", name)
+    if m:
+        nodes = int(m.group(1))
+        if nodes < 1:
+            raise ValueError(f"Invalid alpha-beta node budget in opponent {name!r}")
+        return "ab", 16, nodes
+    m = re.fullmatch(r"ab-d(\d+)-n(\d+)", name)
+    if m:
+        depth, nodes = int(m.group(1)), int(m.group(2))
+        if depth < 1 or nodes < 1:
+            raise ValueError(f"Invalid alpha-beta spec in opponent {name!r}")
+        return "ab", depth, nodes
+    raise ValueError(
+        f"Unknown opponent {name!r}; expected random, greedy-1ply, ab-d<K>, ab-n<N>, or ab-d<K>-n<N>"
+    )
+
+
 def play_match(
     policy: PolicyNet,
     opponent: str,
@@ -30,7 +57,7 @@ def play_match(
     max_ply: int = 200,
     seed: int = 123,
 ) -> dict:
-    assert opponent in ("random", "greedy-1ply")
+    opp_kind, depth, max_nodes = parse_opponent(opponent)
     n_openings = int(ply1.size)
     n_games = 2 * n_openings
 
@@ -62,22 +89,28 @@ def play_match(
             actions = np.zeros((n_games,), dtype=np.int32)
 
             if np.any(need_policy):
+                idx = np.flatnonzero(need_policy)
                 t0 = time.perf_counter()
-                logits = policy(mx.array(obs_np))
-                masked = mx.where(mx.array(mask_np.astype(bool)), logits, -1e9)
+                logits = policy(mx.array(obs_np[idx]))
+                masked = mx.where(mx.array(mask_np[idx].astype(bool)), logits, -1e9)
                 pol_act = mx.argmax(masked, axis=-1)
                 mx.eval(pol_act)
                 fwd_time_s += time.perf_counter() - t0
-                fwd_moves += int(np.sum(need_policy))
+                fwd_moves += int(idx.size)
 
                 pol_np = np.asarray(pol_act, dtype=np.int32)
-                for i in np.flatnonzero(need_policy):
-                    a = int(pol_np[i])
+                for pos, i in enumerate(idx):
+                    a = int(pol_np[pos])
                     assert mask_np[i, a] == 1, f"Illegal policy move {a} in game {i}"
                     actions[i] = a
 
             if np.any(need_opp):
-                opp_act = env.random_actions() if opponent == "random" else env.greedy_actions()
+                if opp_kind == "random":
+                    opp_act = env.random_actions()
+                elif opp_kind == "greedy-1ply":
+                    opp_act = env.greedy_actions()
+                else:
+                    opp_act = env.ab_actions(depth=depth, max_nodes=max_nodes, mask=need_opp)
                 actions = np.where(need_opp, opp_act, actions)
 
             for i in np.flatnonzero(active):
@@ -143,15 +176,21 @@ def play_match(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Evaluate 1-fwd PolicyNet vs random & greedy-1ply")
+    parser = argparse.ArgumentParser(description="Evaluate 1-fwd PolicyNet vs engine opponents")
     parser.add_argument("--run-dir", type=str, default=None, help="Run directory containing config.json + weights.safetensors")
     parser.add_argument("--weights", type=str, default=None, help="Path to weights.safetensors, or 'none' for random init")
     parser.add_argument("--config", type=str, default=None)
+    parser.add_argument("--opponents", type=str, default="random,greedy-1ply,ab-d2", help="Comma-separated opponent specs")
     parser.add_argument("--openings", type=int, default=100, help="Number of 2-ply openings (each played as W and B)")
     parser.add_argument("--max-ply", type=int, default=200)
     parser.add_argument("--seed", type=int, default=123)
     parser.add_argument("--out", type=str, default=None)
     args = parser.parse_args()
+
+    opponents = [o.strip() for o in args.opponents.split(",") if o.strip()]
+    assert opponents, "Must specify at least one opponent"
+    for opp in opponents:
+        parse_opponent(opp)
 
     cfg_path = Path(args.config) if args.config else (
         Path(args.run_dir) / "config.json" if args.run_dir else Path("config.json")
@@ -171,15 +210,15 @@ def main() -> None:
     ply1, ply2 = ply1[:n_op], ply2[:n_op]
 
     results = {}
-    for opp in ("random", "greedy-1ply"):
+    for opp in opponents:
         res = play_match(policy, opp, ply1, ply2, max_ply=int(args.max_ply), seed=int(args.seed))
         results[opp] = res
         print(
-            f"vs {opp:11s} | games={res['games']} W/D/L={res['wins']}/{res['draws']}/{res['losses']} "
+            f"vs {opp:<11s} | games={res['games']} W/D/L={res['wins']}/{res['draws']}/{res['losses']} "
             f"score={res['score']:5.2f} avg_ply={res['avg_plies']:5.1f} ms/move={res['ms_per_move']:.4f}"
         )
 
-    headline = round(0.5 * (results["random"]["score"] + results["greedy-1ply"]["score"]), 2)
+    headline = round(float(np.mean([r["score"] for r in results.values()])), 2)
     payload = {
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "weights": weights_spec or "none",
