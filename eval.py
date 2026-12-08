@@ -1,0 +1,211 @@
+"""Evaluate a pure 1-forward-pass PolicyNet against random and greedy-1ply."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import mlx.core as mx
+import numpy as np
+
+from engine.env import (
+    STATUS_BLACK_WIN,
+    STATUS_NAMES,
+    STATUS_ONGOING,
+    STATUS_WHITE_WIN,
+    BatchEnv,
+    generate_2ply_openings,
+)
+from model import PolicyNet, count_params, load_weights
+
+
+def play_match(
+    policy: PolicyNet,
+    opponent: str,
+    ply1: np.ndarray,
+    ply2: np.ndarray,
+    max_ply: int = 200,
+    seed: int = 123,
+) -> dict:
+    assert opponent in ("random", "greedy-1ply")
+    n_openings = int(ply1.size)
+    n_games = 2 * n_openings
+
+    # First half: policy plays White (0); second half: policy plays Black (1)
+    p1_paired = np.concatenate([ply1, ply1])
+    p2_paired = np.concatenate([ply2, ply2])
+    policy_seat = np.concatenate(
+        [np.zeros(n_openings, dtype=np.int8), np.ones(n_openings, dtype=np.int8)]
+    )
+
+    env = BatchEnv(batch_size=n_games, max_ply=max_ply, seed=seed)
+    env.reset_openings(p1_paired, p2_paired)
+
+    move_histories: list[list[int]] = [[int(p1_paired[i]), int(p2_paired[i])] for i in range(n_games)]
+    plies = np.full((n_games,), 2, dtype=np.int32)
+
+    fwd_time_s = 0.0
+    fwd_moves = 0
+
+    try:
+        while True:
+            obs_np, mask_np, stm_np, status_np = env.observe()
+            active = status_np == STATUS_ONGOING
+            if not np.any(active):
+                break
+
+            need_policy = active & (stm_np == policy_seat)
+            need_opp = active & (stm_np != policy_seat)
+            actions = np.zeros((n_games,), dtype=np.int32)
+
+            if np.any(need_policy):
+                t0 = time.perf_counter()
+                logits = policy(mx.array(obs_np))
+                masked = mx.where(mx.array(mask_np.astype(bool)), logits, -1e9)
+                pol_act = mx.argmax(masked, axis=-1)
+                mx.eval(pol_act)
+                fwd_time_s += time.perf_counter() - t0
+                fwd_moves += int(np.sum(need_policy))
+
+                pol_np = np.asarray(pol_act, dtype=np.int32)
+                for i in np.flatnonzero(need_policy):
+                    a = int(pol_np[i])
+                    assert mask_np[i, a] == 1, f"Illegal policy move {a} in game {i}"
+                    actions[i] = a
+
+            if np.any(need_opp):
+                opp_act = env.random_actions() if opponent == "random" else env.greedy_actions()
+                actions = np.where(need_opp, opp_act, actions)
+
+            for i in np.flatnonzero(active):
+                move_histories[i].append(int(actions[i]))
+                plies[i] += 1
+
+            env.step(actions)
+
+        _, _, _, final_status = env.observe()
+    finally:
+        env.close()
+
+    wins = 0
+    draws = 0
+    losses = 0
+    term_counts: dict[str, int] = {}
+    games_raw = []
+
+    for i in range(n_games):
+        st = int(final_status[i])
+        st_name = STATUS_NAMES[st]
+        term_counts[st_name] = term_counts.get(st_name, 0) + 1
+        seat = int(policy_seat[i])
+        if st == STATUS_WHITE_WIN:
+            outcome = 1.0 if seat == 0 else 0.0
+        elif st == STATUS_BLACK_WIN:
+            outcome = 1.0 if seat == 1 else 0.0
+        else:
+            outcome = 0.5
+
+        if outcome == 1.0:
+            wins += 1
+        elif outcome == 0.5:
+            draws += 1
+        else:
+            losses += 1
+
+        games_raw.append(
+            {
+                "game_id": i,
+                "opening_id": i % n_openings,
+                "policy_seat": "white" if seat == 0 else "black",
+                "outcome": outcome,
+                "status": st_name,
+                "plies": int(plies[i]),
+                "moves": move_histories[i],
+            }
+        )
+
+    score = 100.0 * (wins + 0.5 * draws) / n_games
+    return {
+        "opponent": opponent,
+        "games": n_games,
+        "wins": wins,
+        "draws": draws,
+        "losses": losses,
+        "score": round(score, 2),
+        "avg_plies": round(float(np.mean(plies)), 2),
+        "ms_per_move": round(1000.0 * fwd_time_s / max(fwd_moves, 1), 4),
+        "terminations": term_counts,
+        "games_raw": games_raw,
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Evaluate 1-fwd PolicyNet vs random & greedy-1ply")
+    parser.add_argument("--run-dir", type=str, default=None, help="Run directory containing config.json + weights.safetensors")
+    parser.add_argument("--weights", type=str, default=None, help="Path to weights.safetensors, or 'none' for random init")
+    parser.add_argument("--config", type=str, default=None)
+    parser.add_argument("--openings", type=int, default=100, help="Number of 2-ply openings (each played as W and B)")
+    parser.add_argument("--max-ply", type=int, default=200)
+    parser.add_argument("--seed", type=int, default=123)
+    parser.add_argument("--out", type=str, default=None)
+    args = parser.parse_args()
+
+    cfg_path = Path(args.config) if args.config else (
+        Path(args.run_dir) / "config.json" if args.run_dir else Path("config.json")
+    )
+    cfg = json.loads(cfg_path.read_text())
+
+    policy = PolicyNet(channels=int(cfg["channels"]), num_blocks=int(cfg["num_blocks"]))
+    weights_spec = args.weights
+    if weights_spec is None and args.run_dir:
+        weights_spec = str(Path(args.run_dir) / "weights.safetensors")
+    if weights_spec and weights_spec != "none":
+        load_weights(policy, weights_spec)
+    mx.eval(policy.parameters())
+
+    ply1, ply2 = generate_2ply_openings()
+    n_op = min(int(args.openings), int(ply1.size))
+    ply1, ply2 = ply1[:n_op], ply2[:n_op]
+
+    results = {}
+    for opp in ("random", "greedy-1ply"):
+        res = play_match(policy, opp, ply1, ply2, max_ply=int(args.max_ply), seed=int(args.seed))
+        results[opp] = res
+        print(
+            f"vs {opp:11s} | games={res['games']} W/D/L={res['wins']}/{res['draws']}/{res['losses']} "
+            f"score={res['score']:5.2f} avg_ply={res['avg_plies']:5.1f} ms/move={res['ms_per_move']:.4f}"
+        )
+
+    headline = round(0.5 * (results["random"]["score"] + results["greedy-1ply"]["score"]), 2)
+    payload = {
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "weights": weights_spec or "none",
+        "param_count": count_params(policy),
+        "headline_score": headline,
+        "results": results,
+    }
+    print(f"headline_score={headline:.2f} params={payload['param_count']:,}")
+
+    if args.out:
+        out_path = Path(args.out)
+    elif args.run_dir:
+        out_dir = Path(args.run_dir)
+        out_path = out_dir / "eval.json"
+        idx = 1
+        while out_path.exists():
+            out_path = out_dir / f"eval_{idx}.json"
+            idx += 1
+    else:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        out_path = Path("runs") / f"eval_{stamp}.json"
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(payload, indent=2) + "\n")
+    print(f"Wrote {out_path}")
+
+
+if __name__ == "__main__":
+    main()

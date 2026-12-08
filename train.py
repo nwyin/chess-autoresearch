@@ -1,0 +1,328 @@
+"""Starter PPO self-play trainer for 6x6 Los Alamos Chess on MLX."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import mlx.core as mx
+import mlx.nn as nn
+import mlx.optimizers as optim
+import numpy as np
+
+from engine.env import (
+    STATUS_BLACK_WIN,
+    STATUS_WHITE_WIN,
+    BatchEnv,
+    NUM_ACTIONS,
+)
+from model import PolicyNet, count_params, save_weights
+
+
+class ValueNet(nn.Module):
+    """Training-time critic (not part of the evaluated 1-fwd PolicyNet)."""
+
+    def __init__(self, in_channels: int = 12, channels: int = 48):
+        super().__init__()
+        self.c1 = nn.Conv2d(in_channels, channels, kernel_size=3, padding=1)
+        self.c2 = nn.Conv2d(channels, channels, kernel_size=3, padding=1)
+        self.fc1 = nn.Linear(6 * 6 * channels, 64)
+        self.fc2 = nn.Linear(64, 1)
+
+    def __call__(self, x: mx.array) -> mx.array:
+        h = nn.relu(self.c1(x))
+        h = nn.relu(self.c2(h))
+        h = h.reshape(h.shape[0], -1)
+        h = nn.relu(self.fc1(h))
+        return self.fc2(h).squeeze(-1)
+
+
+def _git_meta(repo_root: Path, run_dir: Path) -> dict:
+    def run_git(*args: str) -> str:
+        res = subprocess.run(
+            ["git", *args], cwd=repo_root, capture_output=True, text=True, check=False
+        )
+        return res.stdout.strip() if res.returncode == 0 else ""
+
+    sha = run_git("rev-parse", "HEAD")
+    branch = run_git("rev-parse", "--abbrev-ref", "HEAD")
+    status = run_git("status", "--porcelain")
+    dirty = bool(status)
+    if dirty:
+        diff_res = subprocess.run(
+            ["git", "diff", "HEAD"], cwd=repo_root, capture_output=True, text=True, check=False
+        )
+        (run_dir / "workspace.patch").write_text(diff_res.stdout)
+    return {
+        "git_sha": sha,
+        "git_branch": branch,
+        "dirty": dirty,
+        "device": str(mx.default_device()),
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def _make_run_dir(base: Path, tag: str) -> Path:
+    base.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    candidate = base / f"{stamp}_{tag}"
+    idx = 1
+    while candidate.exists():
+        candidate = base / f"{stamp}_{tag}_{idx}"
+        idx += 1
+    candidate.mkdir(parents=True, exist_ok=False)
+    return candidate
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Train PolicyNet on 6x6 Los Alamos Chess")
+    parser.add_argument("--config", type=str, default="config.json")
+    parser.add_argument("--seconds", type=float, default=None)
+    parser.add_argument("--run-dir", type=str, default=None)
+    parser.add_argument("--tag", type=str, default=None)
+    args = parser.parse_args()
+
+    repo_root = Path(__file__).resolve().parent
+    cfg = json.loads(Path(args.config).read_text())
+    if args.seconds is not None:
+        cfg["train_seconds"] = float(args.seconds)
+    if args.tag is not None:
+        cfg["tag"] = args.tag
+
+    run_dir = Path(args.run_dir) if args.run_dir else _make_run_dir(repo_root / "runs", cfg["tag"])
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "config.json").write_text(json.dumps(cfg, indent=2) + "\n")
+    (run_dir / "git_meta.json").write_text(json.dumps(_git_meta(repo_root, run_dir), indent=2) + "\n")
+
+    mx.random.seed(int(cfg["seed"]))
+    rng = np.random.default_rng(int(cfg["seed"]))
+
+    policy = PolicyNet(channels=int(cfg["channels"]), num_blocks=int(cfg["num_blocks"]))
+    critic = ValueNet(channels=48)
+    mx.eval(policy.parameters(), critic.parameters())
+    param_count = count_params(policy)
+    print(f"run_dir={run_dir} device={mx.default_device()} policy_params={param_count:,}")
+
+    opt_p = optim.Adam(learning_rate=float(cfg["lr"]))
+    opt_v = optim.Adam(learning_rate=float(cfg["lr"]) * 2.0)
+
+    def policy_loss_fn(
+        model: PolicyNet,
+        obs: mx.array,
+        mask: mx.array,
+        act: mx.array,
+        old_logp: mx.array,
+        adv: mx.array,
+    ):
+        logits = model(obs)
+        masked = mx.where(mask, logits, -1e9)
+        log_probs = masked - mx.logsumexp(masked, axis=-1, keepdims=True)
+        probs = mx.exp(log_probs)
+        new_logp = mx.take_along_axis(log_probs, act[:, None], axis=-1).squeeze(-1)
+        ratio = mx.exp(new_logp - old_logp)
+        clip_r = mx.clip(ratio, 1.0 - float(cfg["ppo_clip"]), 1.0 + float(cfg["ppo_clip"]))
+        surr = -mx.minimum(ratio * adv, clip_r * adv).mean()
+        entropy = -(probs * mx.where(mask, log_probs, 0.0)).sum(axis=-1).mean()
+        return surr - float(cfg["ent_coef"]) * entropy, (surr, entropy)
+
+    def value_loss_fn(vmodel: ValueNet, obs: mx.array, ret: mx.array):
+        pred = vmodel(obs)
+        return float(cfg["vf_coef"]) * nn.losses.mse_loss(pred, ret)
+
+    p_vg = nn.value_and_grad(policy, policy_loss_fn)
+    v_vg = nn.value_and_grad(critic, value_loss_fn)
+
+    def sample_step(obs_mx: mx.array, mask_mx: mx.array):
+        logits = policy(obs_mx)
+        masked = mx.where(mask_mx, logits, -1e9)
+        log_probs = masked - mx.logsumexp(masked, axis=-1, keepdims=True)
+        act = mx.random.categorical(masked)
+        logp = mx.take_along_axis(log_probs, act[:, None], axis=-1).squeeze(-1)
+        val = critic(obs_mx)
+        return act, logp, val
+
+    B = int(cfg["batch_size"])
+    env = BatchEnv(batch_size=B, max_ply=int(cfg["max_ply"]), seed=int(cfg["seed"]))
+
+    # Per-slot game mode: self-play vs random opponent (randomly assign learner seat)
+    sp_ratio = float(cfg["self_play_ratio"])
+    is_selfplay = rng.random(B) < sp_ratio
+    learner_seat = rng.integers(0, 2, size=B, dtype=np.int8)
+    slot_traj: list[list[tuple[np.ndarray, np.ndarray, int, float, float, int]]] = [[] for _ in range(B)]
+
+    t_start = time.perf_counter()
+    deadline = t_start + float(cfg["train_seconds"])
+    metrics_f = (run_dir / "metrics.jsonl").open("w")
+
+    step_idx = 0
+    total_episodes = 0
+    total_moves = 0
+    wins_vs_rand = 0
+    games_vs_rand = 0
+
+    try:
+        while time.perf_counter() < deadline:
+            buf_obs, buf_mask, buf_act, buf_logp, buf_val, buf_ret = [], [], [], [], [], []
+            ep_plies = []
+            ep_outcomes = {"w": 0, "b": 0, "d": 0}
+
+            while len(buf_obs) < int(cfg["min_transitions"]) and time.perf_counter() < deadline:
+                obs_np, mask_np, stm_np, _ = env.observe()
+                obs_mx = mx.array(obs_np)
+                mask_mx = mx.array(mask_np.astype(bool))
+                act_mx, logp_mx, val_mx = sample_step(obs_mx, mask_mx)
+                mx.eval(act_mx, logp_mx, val_mx)
+
+                act_np = np.asarray(act_mx, dtype=np.int32)
+                logp_np = np.asarray(logp_mx, dtype=np.float32)
+                val_np = np.asarray(val_mx, dtype=np.float32)
+
+                need_rand = (~is_selfplay) & (stm_np != learner_seat)
+                if np.any(need_rand):
+                    rand_act = env.random_actions()
+                    exec_act = np.where(need_rand, rand_act, act_np)
+                else:
+                    exec_act = act_np
+
+                for i in range(B):
+                    if is_selfplay[i] or (stm_np[i] == learner_seat[i]):
+                        slot_traj[i].append(
+                            (
+                                obs_np[i].copy(),
+                                mask_np[i].copy(),
+                                int(act_np[i]),
+                                float(logp_np[i]),
+                                float(val_np[i]),
+                                int(stm_np[i]),
+                            )
+                        )
+
+                _, done_np, status_np = env.step(exec_act)
+                total_moves += B
+
+                if np.any(done_np):
+                    gamma = float(cfg["gamma"])
+                    draw_pen = float(cfg["draw_penalty"])
+                    for i in np.flatnonzero(done_np):
+                        st = int(status_np[i])
+                        if st == STATUS_WHITE_WIN:
+                            z_white = 1.0
+                            ep_outcomes["w"] += 1
+                        elif st == STATUS_BLACK_WIN:
+                            z_white = -1.0
+                            ep_outcomes["b"] += 1
+                        else:
+                            z_white = 0.0
+                            ep_outcomes["d"] += 1
+
+                        traj = slot_traj[i]
+                        ep_plies.append(len(traj))
+                        if not is_selfplay[i]:
+                            games_vs_rand += 1
+                            z_learner = z_white if learner_seat[i] == 0 else -z_white
+                            if z_learner > 0.5:
+                                wins_vs_rand += 1
+
+                        # Backfill exact discounted return per learner transition
+                        n_t = len(traj)
+                        for k, (o_k, m_k, a_k, lp_k, v_k, stm_k) in enumerate(traj):
+                            if st in (STATUS_WHITE_WIN, STATUS_BLACK_WIN):
+                                z_k = z_white if stm_k == 0 else -z_white
+                            else:
+                                z_k = -draw_pen
+                            ret_k = z_k * (gamma ** (n_t - 1 - k))
+                            buf_obs.append(o_k)
+                            buf_mask.append(m_k)
+                            buf_act.append(a_k)
+                            buf_logp.append(lp_k)
+                            buf_val.append(v_k)
+                            buf_ret.append(ret_k)
+
+                        slot_traj[i].clear()
+                        total_episodes += 1
+                        is_selfplay[i] = bool(rng.random() < sp_ratio)
+                        learner_seat[i] = int(rng.integers(0, 2))
+
+                    env.reset(done_np)
+
+            if len(buf_obs) < 256:
+                break
+
+            obs_arr = np.asarray(buf_obs, dtype=np.float32)
+            mask_arr = np.asarray(buf_mask, dtype=bool)
+            act_arr = np.asarray(buf_act, dtype=np.int32)
+            logp_arr = np.asarray(buf_logp, dtype=np.float32)
+            val_arr = np.asarray(buf_val, dtype=np.float32)
+            ret_arr = np.asarray(buf_ret, dtype=np.float32)
+
+            adv_arr = ret_arr - val_arr
+            adv_std = float(np.std(adv_arr))
+            if adv_std > 1e-6:
+                adv_arr = (adv_arr - float(np.mean(adv_arr))) / (adv_std + 1e-8)
+
+            n_samples = obs_arr.shape[0]
+            mb_size = min(int(cfg["minibatch_size"]), n_samples)
+            losses, entropies, vlosses = [], [], []
+
+            for _ in range(int(cfg["ppo_epochs"])):
+                perm = rng.permutation(n_samples)
+                for start in range(0, n_samples - mb_size + 1, mb_size):
+                    idx = perm[start : start + mb_size]
+                    o_mb = mx.array(obs_arr[idx])
+                    m_mb = mx.array(mask_arr[idx])
+                    a_mb = mx.array(act_arr[idx])
+                    lp_mb = mx.array(logp_arr[idx])
+                    adv_mb = mx.array(adv_arr[idx])
+                    ret_mb = mx.array(ret_arr[idx])
+
+                    (loss_p, (surr, ent)), grads_p = p_vg(policy, o_mb, m_mb, a_mb, lp_mb, adv_mb)
+                    opt_p.update(policy, grads_p)
+
+                    loss_v, grads_v = v_vg(critic, o_mb, ret_mb)
+                    opt_v.update(critic, grads_v)
+
+                    mx.eval(policy.parameters(), critic.parameters(), opt_p.state, opt_v.state, loss_p, loss_v, ent)
+                    assert np.isfinite(float(loss_p.item())), "Non-finite policy loss"
+                    assert np.isfinite(float(loss_v.item())), "Non-finite value loss"
+                    losses.append(float(loss_p.item()))
+                    entropies.append(float(ent.item()))
+                    vlosses.append(float(loss_v.item()))
+
+            step_idx += 1
+            wall_s = time.perf_counter() - t_start
+            rand_wr = (wins_vs_rand / games_vs_rand) if games_vs_rand > 0 else 0.0
+            rec = {
+                "step": step_idx,
+                "wall_s": round(wall_s, 2),
+                "transitions": n_samples,
+                "episodes": total_episodes,
+                "moves_per_s": round(total_moves / max(wall_s, 1e-6), 1),
+                "policy_loss": round(float(np.mean(losses)), 4),
+                "value_loss": round(float(np.mean(vlosses)), 4),
+                "entropy": round(float(np.mean(entropies)), 4),
+                "avg_learner_plies": round(float(np.mean(ep_plies)) if ep_plies else 0.0, 1),
+                "rand_winrate_cum": round(rand_wr, 3),
+                "outcomes": ep_outcomes,
+            }
+            metrics_f.write(json.dumps(rec) + "\n")
+            metrics_f.flush()
+            print(
+                f"step={step_idx:03d} t={wall_s:5.1f}s ep={total_episodes:5d} "
+                f"ploss={rec['policy_loss']:+.4f} vloss={rec['value_loss']:.4f} "
+                f"ent={rec['entropy']:.3f} rand_wr={rand_wr:.3f} mps={rec['moves_per_s']:.0f}"
+            )
+    finally:
+        metrics_f.close()
+        env.close()
+
+    weights_path = run_dir / "weights.safetensors"
+    save_weights(policy, str(weights_path))
+    print(f"Saved weights -> {weights_path}")
+
+
+if __name__ == "__main__":
+    main()

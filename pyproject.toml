@@ -1,0 +1,10 @@
+[project]
+name = "chess-autoresearch"
+version = "0.1.0"
+description = "Minimal MLX + C99 6x6 Los Alamos Chess testbed for autonomous research"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "mlx>=0.20.0",
+    "numpy>=1.26.0",
+]
