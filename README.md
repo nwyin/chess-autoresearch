@@ -13,6 +13,7 @@ make eval         # evaluates across calibrated 9-rung Elo ladder -> elo +/- 95%
 make calibrate    # recalibrates engine/ladder.json against Stockfish UCI_Elo anchors
 make autoresearch MODEL=openai-codex/gpt-6.2-sol OUTER_SECONDS=7200
 make dashboard    # starts live HTTP dashboard on http://127.0.0.1:8765
+make archive-hf   # packs traces/ and uploads privately to HF Dataset repo
 ```
 
 ## Layout
@@ -23,4 +24,6 @@ make dashboard    # starts live HTTP dashboard on http://127.0.0.1:8765
 - `instructions.md` — minimal task prompt (rules, shapes, 2h outer / <=15m inner / self-play-only constraints, `elo` objective).
 - `.pi/guard.ts`, `scripts/run_autoresearch.py` — Pi harness runner in an isolated git worktree with write guard (`model.py`, `train.py`, `config.json` only), native JSONL session + HTML transcript export, post-run audit, and independent frozen re-evaluation.
 - `scripts/dashboard.py`, `web/dashboard.html` — zero-dependency live HTTP dashboard (`make dashboard`) plotting wall-clock time vs. Elo, frontier ratchet, ladder anchors, Pi session telemetry, and training curves.
+- `scripts/run_sweep.py` — sequential multi-model Pi sweep orchestrator writing `traces/sweep_*.json` manifests.
+- `scripts/archive_hf.py` — standalone Hugging Face Dataset archiver (`make archive-hf`) packing `runs/` & raw events with zstd while keeping transcripts, diffs, and `repo.bundle` browsable.
 - `scripts/backup_trace.py` — harness-agnostic raw trace & git-bundle archiver into `traces/` (plus optional mirror via `CHESS_AR_BACKUP_DIR`).

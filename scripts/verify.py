@@ -225,7 +225,15 @@ def verify_elo_ladder() -> None:
         check=False,
     )
     assert dash_help.returncode == 0, f"dashboard.py --help failed: {dash_help.stderr}"
-    print("[PASS] 900s hard cap, self-play-only, Pi harness, and dashboard CLI checks")
+    hf_help = subprocess.run(
+        ["uv", "run", "python", "scripts/archive_hf.py", "--help"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert hf_help.returncode == 0, f"archive_hf.py --help failed: {hf_help.stderr}"
+    print("[PASS] 900s hard cap, self-play-only, Pi harness, and dashboard/HF CLI checks")
 
 
 def verify_mlx_smoke_and_trace() -> None:

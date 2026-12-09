@@ -2,8 +2,10 @@ MODEL ?= openai-codex/gpt-6.2-sol
 THINKING ?= high
 OUTER_SECONDS ?= 7200
 DASHBOARD_PORT ?= 8765
+HF_REPO ?= t14n/chess-autoresearch-traces
+SETUP_TAG ?= 2h-selfplay-v1
 
-.PHONY: build calibrate verify train eval autoresearch dashboard
+.PHONY: build calibrate verify train eval autoresearch dashboard archive-hf
 
 build:
 	uv run python engine/build.py
@@ -25,3 +27,6 @@ autoresearch: build
 
 dashboard: build
 	uv run python scripts/dashboard.py --port $(DASHBOARD_PORT)
+
+archive-hf:
+	uv run python scripts/archive_hf.py --repo $(HF_REPO) --setup-tag $(SETUP_TAG)
