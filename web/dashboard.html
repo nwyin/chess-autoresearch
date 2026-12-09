@@ -589,7 +589,7 @@
           <button type="button" data-view="session" aria-pressed="true">Session</button>
         </div>
         <select id="session-select" aria-label="Select research session"></select>
-        <button id="auto-btn" type="button" class="active">Auto: 3s</button>
+        <button id="auto-btn" type="button" class="active">Live: On</button>
         <button id="refresh-btn" type="button">Refresh</button>
         <a id="transcript-link" class="btn-link" href="#" target="_blank" rel="noopener" style="display:none;">Transcript ↗</a>
       </div>
@@ -809,6 +809,8 @@
         cost: { field: "cum_cost_usd", name: "Cumulative Cost", label: "CUMULATIVE COST ($)", tick: n => `$${n}` },
       };
 
+      const UI_STORAGE_KEY = "chess_ar_dash_ui_v1";
+
       const state = {
         view: "session",
         viewInitialized: false,
@@ -820,6 +822,10 @@
         harnessFilter: "all",
         hiddenSessions: new Set(),
         spotlightSession: null,
+        userPinnedSession: false,
+        userPinnedRun: false,
+        knownSessionNames: new Set(),
+        knownRunIds: new Set(),
         stateData: null,
         compareData: null,
         metricsCache: new Map(),
@@ -827,10 +833,67 @@
         fetchSeq: 0,
         metricsSeq: 0,
         cacheSeq: 0,
-        timer: null,
+        eventSource: null,
+        sseConnected: false,
+        bootId: null,
+        htmlRev: null,
+        lastDataRev: null,
+        lastSyncMs: Date.now(),
+        lastStateSig: "",
+        lastCompareSig: "",
+        debouncedRefreshTimer: null,
+        fallbackTimer: null,
+        sseRetryTimer: null,
+        clockTimer: null,
       };
 
       const el = (id) => document.getElementById(id);
+
+      function saveUiPrefs() {
+        try {
+          const payload = {
+            view: state.view,
+            selectedSession: state.selectedSession,
+            selectedRun: state.selectedRun,
+            xaxis: state.xaxis,
+            curveMode: state.curveMode,
+            harnessFilter: state.harnessFilter,
+            userPinnedSession: state.userPinnedSession,
+            userPinnedRun: state.userPinnedRun,
+            autoRefresh: state.autoRefresh,
+          };
+          window.sessionStorage.setItem(UI_STORAGE_KEY, JSON.stringify(payload));
+        } catch (_err) {
+          // Ignore storage unavailability.
+        }
+      }
+
+      function restoreUiPrefs() {
+        try {
+          const raw = window.sessionStorage.getItem(UI_STORAGE_KEY);
+          if (!raw) return;
+          const p = JSON.parse(raw);
+          if (!p || typeof p !== "object") return;
+          if (p.view === "compare" || p.view === "session") {
+            state.view = p.view;
+            state.viewInitialized = true;
+          }
+          if (typeof p.selectedSession === "string" && p.selectedSession) {
+            state.selectedSession = p.selectedSession;
+          }
+          if (typeof p.selectedRun === "string" && p.selectedRun) {
+            state.selectedRun = p.selectedRun;
+          }
+          if (p.xaxis && AXES[p.xaxis]) state.xaxis = p.xaxis;
+          if (p.curveMode === "frontier" || p.curveMode === "runs") state.curveMode = p.curveMode;
+          if (typeof p.harnessFilter === "string" && p.harnessFilter) state.harnessFilter = p.harnessFilter;
+          if (typeof p.userPinnedSession === "boolean") state.userPinnedSession = p.userPinnedSession;
+          if (typeof p.userPinnedRun === "boolean") state.userPinnedRun = p.userPinnedRun;
+          if (typeof p.autoRefresh === "boolean") state.autoRefresh = p.autoRefresh;
+        } catch (_err) {
+          // Ignore malformed storage.
+        }
+      }
 
       function esc(str) {
         return String(str ?? "")
@@ -866,6 +929,7 @@
         document.querySelectorAll("[data-xaxis]").forEach((b) => {
           b.setAttribute("aria-pressed", String(b.dataset.xaxis === xaxis));
         });
+        saveUiPrefs();
         if (state.view === "compare" && state.compareData) renderCompareView(state.compareData);
         if (state.view === "session" && state.stateData) renderChart(state.stateData);
       }
@@ -875,6 +939,7 @@
         document.querySelectorAll("[data-curve-mode]").forEach((b) => {
           b.setAttribute("aria-pressed", String(b.dataset.curveMode === mode));
         });
+        saveUiPrefs();
         if (state.compareData) renderCompareChart(state.compareData);
       }
 
@@ -893,6 +958,7 @@
         state.view = nextView;
         state.viewInitialized = true;
         applyViewVisibility();
+        saveUiPrefs();
         if (nextView === "compare") {
           if (state.compareData) renderCompareView(state.compareData);
           if (forceFetch) refreshState(false);
@@ -910,7 +976,12 @@
       function openSession(sessionName, runId) {
         state.selectedSession = sessionName;
         state.selectedRun = runId || null;
+        state.userPinnedSession = true;
+        state.userPinnedRun = Boolean(runId);
+        state.knownRunIds.clear();
+        state.lastStateSig = "";
         state.spotlightSession = null;
+        saveUiPrefs();
         setView("session", true);
       }
 
@@ -1069,6 +1140,7 @@
         box.querySelectorAll("[data-harness-filter]").forEach((btn) => {
           btn.addEventListener("click", () => {
             state.harnessFilter = btn.getAttribute("data-harness-filter") || "all";
+            saveUiPrefs();
             renderCompareView(state.compareData);
           });
         });
@@ -1278,6 +1350,7 @@
           let auditBadge = `<span class="badge">—</span>`;
           if (t.audit_passed === true) auditBadge = `<span class="badge best">PASS</span>`;
           else if (t.audit_passed === false) auditBadge = `<span class="badge" style="color:var(--danger);border-color:#fecaca;background:#fef2f2;">FAIL</span>`;
+          else if (t.status === "live") auditBadge = `<span class="badge train">LIVE</span>`;
 
           let verTxt = "—";
           if (typeof t.verified_elo === "number") {
@@ -1301,17 +1374,29 @@
           const trCell = t.has_transcript && t.transcript_url
             ? `<a href="${esc(t.transcript_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">HTML ↗</a>`
             : "—";
+          const liveDetails = [];
+          if (t.status === "live" && t.current_activity) liveDetails.push(t.current_activity);
+          if (t.status === "live" && t.training_run) {
+            const trStep = t.training_run.step != null ? ` step ${t.training_run.step}` : "";
+            liveDetails.push(`training ${t.training_run.tag}${trStep}`);
+          }
+          const subLine = liveDetails.length
+            ? `${t.session_name} · ${liveDetails.join(" · ")}`
+            : t.session_name;
+          const wallAttr = t.status === "live" && typeof t.elapsed_s === "number"
+            ? ` data-live-wall-base="${t.elapsed_s}"`
+            : "";
 
           return `
             <tr data-session="${esc(t.session_name)}">
-              <td class="tag-cell"><span class="series-dot" style="background:${t.color};margin-right:6px;"></span>${esc(t.model)}<span class="sub-id">${esc(t.session_name)}</span></td>
+              <td class="tag-cell"><span class="series-dot" style="background:${t.color};margin-right:6px;"></span>${esc(t.model)}<span class="sub-id">${esc(subLine)}</span></td>
               <td><span class="badge">${esc(t.harness)}</span></td>
               <td>${auditBadge}</td>
               <td>${verTxt}</td>
               <td>${bestTxt}</td>
               <td>${t.evaluated_count}/${t.runs_count}</td>
               <td>${paramsTxt}</td>
-              <td>${fmtDur(t.elapsed_s)}</td>
+              <td${wallAttr}>${fmtDur(t.elapsed_s)}</td>
               <td>${fmtTokens(t.total_tokens)}</td>
               <td>${cacheCell}</td>
               <td>$${Number(t.cost_usd || 0).toFixed(2)}</td>
@@ -1349,10 +1434,11 @@
         const sessions = data.sessions || [];
         const sel = el("session-select");
 
-        const prevOpts = Array.from(sel.options).map((o) => o.value).join("|");
-        const nextOpts = sessions.map((s) => s.session_name).join("|");
-        if (prevOpts !== nextOpts) {
+        const prevNamesSig = sel.dataset.namesSig || "";
+        const nextNamesSig = sessions.map((s) => s.session_name).join("|");
+        if (prevNamesSig !== nextNamesSig || sel.options.length === 0) {
           sel.innerHTML = "";
+          sel.dataset.namesSig = nextNamesSig;
           if (sessions.length === 0) {
             const opt = document.createElement("option");
             opt.value = "";
@@ -1365,6 +1451,15 @@
               const bestTxt = s.best_elo != null ? ` · ${s.best_elo.toFixed(0)} Elo` : "";
               opt.textContent = `${s.session_name} [${s.status}]${bestTxt}`;
               sel.appendChild(opt);
+            }
+          }
+        } else if (sessions.length > 0) {
+          for (let i = 0; i < sessions.length; i++) {
+            const s = sessions[i];
+            const bestTxt = s.best_elo != null ? ` · ${s.best_elo.toFixed(0)} Elo` : "";
+            const nextText = `${s.session_name} [${s.status}]${bestTxt}`;
+            if (sel.options[i] && sel.options[i].textContent !== nextText) {
+              sel.options[i].textContent = nextText;
             }
           }
         }
@@ -1636,8 +1731,10 @@
           return;
         }
         const sname = sessObj.session_name;
-        if (!forceReload && state.cacheCache.has(sname) && sessObj.status !== "live") {
-          renderCacheTimeline(state.cacheCache.get(sname));
+        const sig = `${sessObj.status}|${sessObj.assistant_turns ?? 0}|${sessObj.total_tool_calls ?? 0}|${sessObj.cache?.llm_calls ?? 0}`;
+        const cached = state.cacheCache.get(sname);
+        if (!forceReload && cached && cached.sig === sig) {
+          renderCacheTimeline(cached.data);
           return;
         }
         const seq = ++state.cacheSeq;
@@ -1646,7 +1743,7 @@
           if (!res.ok) return;
           const cdata = await res.json();
           if (seq !== state.cacheSeq) return;
-          state.cacheCache.set(sname, cdata);
+          state.cacheCache.set(sname, { sig, data: cdata });
           if (state.stateData?.active_session === sname) {
             renderCacheTimeline(cdata);
           }
@@ -2022,8 +2119,13 @@
         }
         const key = `${sessionName}/${runId}`;
         const runObj = (state.stateData?.session?.runs || []).find((r) => r.run_id === runId) || null;
-        if (!forceReload && state.metricsCache.has(key) && runObj && runObj.status !== "training") {
-          renderInspector(runObj, state.metricsCache.get(key));
+        const evalCount = runObj?.eval?.results ? Object.keys(runObj.eval.results).length : 0;
+        const sig = runObj
+          ? `${runObj.status}|${runObj.metrics_mtime ?? ""}|${runObj.eval?.elo ?? ""}|${evalCount}`
+          : "";
+        const cached = state.metricsCache.get(key);
+        if (!forceReload && cached && cached.sig === sig) {
+          renderInspector(runObj, cached.data);
           return;
         }
         const seq = ++state.metricsSeq;
@@ -2035,7 +2137,7 @@
           if (!res.ok) return;
           const mdata = await res.json();
           if (seq !== state.metricsSeq) return;
-          state.metricsCache.set(key, mdata);
+          state.metricsCache.set(key, { sig, data: mdata });
           const latestRunObj = (state.stateData?.session?.runs || []).find((r) => r.run_id === runId) || runObj;
           renderInspector(latestRunObj, mdata);
         } catch (_err) {
@@ -2045,11 +2147,201 @@
 
       function selectRun(runId) {
         state.selectedRun = runId;
+        const runs = state.stateData?.session?.runs || [];
+        const newestId = runs.length ? runs[runs.length - 1].run_id : null;
+        state.userPinnedRun = Boolean(newestId && runId !== newestId);
+        saveUiPrefs();
         if (state.stateData) {
           renderChart(state.stateData);
           renderRunsTable(state.stateData);
           loadMetrics(state.stateData.active_session, runId, false);
         }
+      }
+
+      function payloadSignature(kind, payload) {
+        const rev = payload && typeof payload.data_rev === "number" ? payload.data_rev : 0;
+        if (rev > 0) {
+          return kind === "compare" ? `rev:${rev}` : `rev:${rev}:${payload.active_session || ""}`;
+        }
+        try {
+          const clone = { ...payload };
+          delete clone.server_time_utc;
+          if (clone.session) {
+            clone.session = { ...clone.session, elapsed_s: 0 };
+          }
+          if (Array.isArray(clone.sessions)) {
+            clone.sessions = clone.sessions.map((s) => ({ ...s, elapsed_s: 0 }));
+          }
+          if (Array.isArray(clone.trajectories)) {
+            clone.trajectories = clone.trajectories.map((t) => ({ ...t, elapsed_s: 0 }));
+          }
+          return `json:${JSON.stringify(clone)}`;
+        } catch (_err) {
+          return String(Math.random());
+        }
+      }
+
+      function updateAutoBtnLabel() {
+        const btn = el("auto-btn");
+        btn.classList.toggle("active", state.autoRefresh);
+        if (!state.autoRefresh) {
+          btn.textContent = "Live: Off";
+        } else if (state.sseConnected) {
+          btn.textContent = "Live: SSE";
+        } else if (state.fallbackTimer) {
+          btn.textContent = "Live: Poll";
+        } else {
+          btn.textContent = "Live: On";
+        }
+      }
+
+      function scheduleDebouncedRefresh(forceMetrics) {
+        if (state.debouncedRefreshTimer) {
+          clearTimeout(state.debouncedRefreshTimer);
+        }
+        state.debouncedRefreshTimer = setTimeout(() => {
+          state.debouncedRefreshTimer = null;
+          refreshState(Boolean(forceMetrics));
+        }, 150);
+      }
+
+      function disconnectEvents() {
+        if (state.debouncedRefreshTimer) {
+          clearTimeout(state.debouncedRefreshTimer);
+          state.debouncedRefreshTimer = null;
+        }
+        if (state.fallbackTimer) {
+          clearInterval(state.fallbackTimer);
+          state.fallbackTimer = null;
+        }
+        if (state.sseRetryTimer) {
+          clearTimeout(state.sseRetryTimer);
+          state.sseRetryTimer = null;
+        }
+        if (state.eventSource) {
+          state.eventSource.close();
+          state.eventSource = null;
+        }
+        state.sseConnected = false;
+        updateAutoBtnLabel();
+      }
+
+      function startPollingFallback() {
+        if (state.fallbackTimer) return;
+        state.fallbackTimer = setInterval(() => refreshState(false), 3000);
+        updateAutoBtnLabel();
+        if (!state.sseRetryTimer && state.autoRefresh) {
+          state.sseRetryTimer = setTimeout(() => {
+            state.sseRetryTimer = null;
+            if (state.autoRefresh && !state.sseConnected) {
+              connectEvents();
+            }
+          }, 15000);
+        }
+      }
+
+      function connectEvents() {
+        disconnectEvents();
+        if (!state.autoRefresh) return;
+        if (typeof window.EventSource !== "function") {
+          startPollingFallback();
+          return;
+        }
+
+        const es = new EventSource("/api/events");
+        state.eventSource = es;
+
+        es.addEventListener("hello", (ev) => {
+          try {
+            const msg = JSON.parse(ev.data || "{}");
+            state.sseConnected = true;
+            if (state.fallbackTimer) {
+              clearInterval(state.fallbackTimer);
+              state.fallbackTimer = null;
+            }
+            if (state.sseRetryTimer) {
+              clearTimeout(state.sseRetryTimer);
+              state.sseRetryTimer = null;
+            }
+            updateAutoBtnLabel();
+
+            if (state.htmlRev !== null && msg.html_rev !== state.htmlRev) {
+              saveUiPrefs();
+              window.location.reload();
+              return;
+            }
+            const bootedNew = state.bootId !== null && msg.boot_id !== state.bootId;
+            const dataAdvanced = state.lastDataRev !== null && msg.data_rev !== state.lastDataRev;
+            state.bootId = msg.boot_id ?? state.bootId;
+            state.htmlRev = msg.html_rev ?? state.htmlRev;
+            state.lastDataRev = msg.data_rev ?? state.lastDataRev;
+
+            if (bootedNew) {
+              state.lastStateSig = "";
+              state.lastCompareSig = "";
+              refreshState(true);
+            } else if (dataAdvanced) {
+              refreshState(false);
+            } else if (el("status-text").textContent === "RECONNECTING" || el("status-text").textContent === "DISCONNECTED") {
+              refreshState(false);
+            }
+          } catch (_err) {
+            // Ignore malformed hello frame.
+          }
+        });
+
+        es.addEventListener("data", (ev) => {
+          try {
+            const msg = JSON.parse(ev.data || "{}");
+            if (typeof msg.data_rev === "number") {
+              state.lastDataRev = msg.data_rev;
+            }
+          } catch (_err) {
+            // Still trigger refresh.
+          }
+          scheduleDebouncedRefresh(false);
+        });
+
+        es.addEventListener("reload", () => {
+          saveUiPrefs();
+          window.location.reload();
+        });
+
+        es.onerror = () => {
+          const wasConnected = state.sseConnected;
+          state.sseConnected = false;
+          if (wasConnected || el("status-text").textContent !== "LOADING") {
+            el("status-pill").className = "pill stopped";
+            el("status-text").textContent = "RECONNECTING";
+          }
+          if (es.readyState === EventSource.CLOSED) {
+            es.close();
+            if (state.eventSource === es) state.eventSource = null;
+            startPollingFallback();
+          } else {
+            updateAutoBtnLabel();
+          }
+        };
+      }
+
+      function startClockTicker() {
+        if (state.clockTimer) clearInterval(state.clockTimer);
+        state.clockTimer = setInterval(() => {
+          const deltaS = Math.max(0, (Date.now() - state.lastSyncMs) / 1000);
+          if (state.view === "session") {
+            const sess = state.stateData?.session;
+            if (sess && sess.status === "live" && typeof sess.elapsed_s === "number") {
+              el("kpi-wall").textContent = fmtDur(sess.elapsed_s + deltaS);
+            }
+          } else if (state.view === "compare") {
+            document.querySelectorAll("#compare-tbody td[data-live-wall-base]").forEach((td) => {
+              const base = Number(td.getAttribute("data-live-wall-base"));
+              if (Number.isFinite(base)) {
+                td.textContent = fmtDur(base + deltaS);
+              }
+            });
+          }
+        }, 1000);
       }
 
       async function refreshState(forceMetrics) {
@@ -2061,10 +2353,12 @@
               const cdata = await cres.json();
               if (seq !== state.fetchSeq) return;
               state.compareData = cdata;
+              state.lastSyncMs = Date.now();
               state.view = (cdata.trajectories && cdata.trajectories.length >= 2) ? "compare" : "session";
               state.viewInitialized = true;
               applyViewVisibility();
               if (state.view === "compare") {
+                state.lastCompareSig = payloadSignature("compare", cdata);
                 renderCompareView(cdata);
                 return;
               }
@@ -2077,6 +2371,15 @@
             const cdata = await res.json();
             if (seq !== state.fetchSeq) return;
             state.compareData = cdata;
+            state.lastSyncMs = Date.now();
+            const nextCmpSig = payloadSignature("compare", cdata);
+            if (!forceMetrics && nextCmpSig === state.lastCompareSig) {
+              if (el("status-text").textContent === "RECONNECTING" || el("status-text").textContent === "DISCONNECTED") {
+                renderCompareHeader(cdata);
+              }
+              return;
+            }
+            state.lastCompareSig = nextCmpSig;
             applyViewVisibility();
             renderCompareView(cdata);
             return;
@@ -2088,16 +2391,54 @@
           const data = await res.json();
           if (seq !== state.fetchSeq) return;
 
+          const sessions = data.sessions || [];
+          const newLive = state.knownSessionNames.size > 0
+            ? sessions.find((s) => s.status === "live" && !state.knownSessionNames.has(s.session_name))
+            : null;
+          state.knownSessionNames = new Set(sessions.map((s) => s.session_name));
+          if (
+            newLive &&
+            !state.userPinnedSession &&
+            data.session?.status !== "live" &&
+            newLive.session_name !== data.active_session
+          ) {
+            state.selectedSession = newLive.session_name;
+            state.selectedRun = null;
+            state.userPinnedRun = false;
+            state.knownRunIds.clear();
+            state.lastStateSig = "";
+            saveUiPrefs();
+            refreshState(true);
+            return;
+          }
+
+          const prevActive = state.stateData?.active_session;
           state.stateData = data;
+          state.lastSyncMs = Date.now();
           if (!state.selectedSession || state.selectedSession !== data.active_session) {
             state.selectedSession = data.active_session;
           }
+          if (prevActive !== data.active_session) {
+            state.knownRunIds.clear();
+            state.userPinnedRun = false;
+          }
 
           const runs = (data.session && data.session.runs) || [];
+          const hasNewRun = state.knownRunIds.size > 0 && runs.some((r) => !state.knownRunIds.has(r.run_id));
+          state.knownRunIds = new Set(runs.map((r) => r.run_id));
           const hasSelected = runs.some((r) => r.run_id === state.selectedRun);
-          if (!hasSelected) {
+          if (!hasSelected || (hasNewRun && !state.userPinnedRun)) {
             state.selectedRun = runs.length ? runs[runs.length - 1].run_id : null;
           }
+
+          const nextSig = payloadSignature("session", data);
+          if (!forceMetrics && nextSig === state.lastStateSig) {
+            if (el("status-text").textContent === "RECONNECTING" || el("status-text").textContent === "DISCONNECTED") {
+              renderHeader(data);
+            }
+            return;
+          }
+          state.lastStateSig = nextSig;
 
           applyViewVisibility();
           renderHeader(data);
@@ -2116,16 +2457,6 @@
         } catch (_err) {
           el("status-pill").className = "pill stopped";
           el("status-text").textContent = "DISCONNECTED";
-        }
-      }
-
-      function syncTimer() {
-        if (state.timer) {
-          clearInterval(state.timer);
-          state.timer = null;
-        }
-        if (state.autoRefresh) {
-          state.timer = setInterval(() => refreshState(false), 3000);
         }
       }
 
@@ -2151,21 +2482,62 @@
       el("session-select").addEventListener("change", (ev) => {
         state.selectedSession = ev.target.value || null;
         state.selectedRun = null;
+        state.userPinnedSession = true;
+        state.userPinnedRun = false;
+        state.knownRunIds.clear();
+        state.lastStateSig = "";
+        saveUiPrefs();
         refreshState(true);
       });
 
-      el("refresh-btn").addEventListener("click", () => refreshState(true));
+      el("refresh-btn").addEventListener("click", () => {
+        state.lastStateSig = "";
+        state.lastCompareSig = "";
+        refreshState(true);
+      });
 
       el("auto-btn").addEventListener("click", () => {
         state.autoRefresh = !state.autoRefresh;
-        const btn = el("auto-btn");
-        btn.classList.toggle("active", state.autoRefresh);
-        btn.textContent = state.autoRefresh ? "Auto: 3s" : "Auto: Off";
-        syncTimer();
+        saveUiPrefs();
+        updateAutoBtnLabel();
+        if (state.autoRefresh) {
+          connectEvents();
+          refreshState(false);
+        } else {
+          disconnectEvents();
+        }
       });
 
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden && state.autoRefresh) {
+          refreshState(false);
+          if (!state.sseConnected && !state.eventSource) {
+            connectEvents();
+          }
+        }
+      });
+
+      window.addEventListener("online", () => {
+        if (state.autoRefresh) {
+          refreshState(false);
+          if (!state.sseConnected) {
+            connectEvents();
+          }
+        }
+      });
+
+      restoreUiPrefs();
+      document.querySelectorAll("[data-xaxis]").forEach((b) => {
+        b.setAttribute("aria-pressed", String(b.dataset.xaxis === state.xaxis));
+      });
+      document.querySelectorAll("[data-curve-mode]").forEach((b) => {
+        b.setAttribute("aria-pressed", String(b.dataset.curveMode === state.curveMode));
+      });
+      if (state.viewInitialized) applyViewVisibility();
+      updateAutoBtnLabel();
       refreshState(true);
-      syncTimer();
+      if (state.autoRefresh) connectEvents();
+      startClockTicker();
     })();
   </script>
 </body>
