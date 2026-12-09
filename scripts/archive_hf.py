@@ -277,6 +277,51 @@ def _write_jsonl(path: Path, rows: list[dict]) -> None:
     )
 
 
+def _ensure_bundle_gitattributes(repo: str, tmp_path: Path, vis_flag: str) -> None:
+    attr_dir = tmp_path / "gitattr"
+    attr_dir.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            "hf",
+            "download",
+            repo,
+            ".gitattributes",
+            "--type",
+            "dataset",
+            "--local-dir",
+            str(attr_dir),
+            "--quiet",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    attr_file = attr_dir / ".gitattributes"
+    existing = attr_file.read_text(encoding="utf-8", errors="replace") if attr_file.is_file() else ""
+    if "*.bundle filter=lfs" in existing:
+        return
+    rule = "*.bundle filter=lfs diff=lfs merge=lfs -text"
+    new_text = (existing.rstrip("\n") + "\n" + rule + "\n") if existing.strip() else (rule + "\n")
+    attr_file.write_text(new_text, encoding="utf-8")
+    subprocess.run(
+        [
+            "hf",
+            "upload",
+            repo,
+            str(attr_file),
+            ".gitattributes",
+            "--type",
+            "dataset",
+            vis_flag,
+            "--commit-message",
+            "Track *.bundle via Xet/LFS",
+        ],
+        cwd=REPO_ROOT,
+        check=True,
+    )
+
+
 def _fetch_existing_indexes(repo: str, dst_dir: Path) -> tuple[list[dict], list[dict]]:
     dst_dir.mkdir(parents=True, exist_ok=True)
     subprocess.run(
@@ -475,6 +520,7 @@ def main() -> None:
             cwd=REPO_ROOT,
             check=True,
         )
+        _ensure_bundle_gitattributes(args.repo, tmp_path, vis_flag)
         msg = args.commit_message or (
             f"Archive {len(session_dirs)} trace session(s) [{args.setup_tag}] "
             f"({datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')})"
