@@ -377,7 +377,7 @@ def run_independent_eval_remote(
         cmd,
         log_path=dest_log,
         timeout_s=900,
-        env={"PYTHONPATH": f"{remote_dir}:/workspace"},
+        env={"PYTHONPATH": f"{remote_dir}:/workspace", "CHESS_AR_ALLOW_HOLDOUT": "1"},
         workdir="/workspace",
     )
     if rc != 0:
@@ -602,7 +602,11 @@ def _cmd_train(rest_args: list[str], gpu: str, cpu: float) -> int:
             remote_cmd,
             log_path=log_path,
             timeout_s=timeout_s + 30,
-            env={"CHESS_AR_INNER_SECONDS": str(inner_cap)},
+            env={
+                "CHESS_AR_INNER_SECONDS": str(inner_cap),
+                "CHESS_AR_AGENT_SESSION": "1",
+                "CHESS_AR_ALLOW_HOLDOUT": "0",
+            },
             workdir="/workspace",
         )
         with tempfile.TemporaryDirectory() as tmp:
@@ -657,8 +661,17 @@ def _cmd_eval(rest_args: list[str], gpu: str, cpu: float) -> int:
     parser.add_argument("--run-dir", default=None)
     parser.add_argument("--weights", default=None)
     parser.add_argument("--config", default=None)
+    parser.add_argument("--opening-split", default="search")
     parser.add_argument("--out", default=None)
     known, _ = parser.parse_known_args(rest_args)
+
+    if known.opening_split != "search" and os.environ.get("CHESS_AR_ALLOW_HOLDOUT") != "1":
+        print(
+            f"Autoresearch guard: --opening-split {known.opening_split!r} is reserved for post-session "
+            "independent verification; use --opening-split search.",
+            file=sys.stderr,
+        )
+        return 2
 
     worktree = _resolve_worktree()
     inner_cap = float(os.environ.get("CHESS_AR_INNER_SECONDS", "180"))
@@ -713,7 +726,11 @@ def _cmd_eval(rest_args: list[str], gpu: str, cpu: float) -> int:
             remote_cmd,
             log_path=log_path,
             timeout_s=timeout_s + 30,
-            env={"PYTHONPATH": py_path},
+            env={
+                "PYTHONPATH": py_path,
+                "CHESS_AR_AGENT_SESSION": "1",
+                "CHESS_AR_ALLOW_HOLDOUT": "0",
+            },
             workdir="/workspace",
         )
         if out_rel:
@@ -769,7 +786,12 @@ def _cmd_exec(rest_args: list[str], gpu: str, cpu: float) -> int:
             remote_cmd,
             log_path=log_path,
             timeout_s=timeout_s + 30,
-            env={"CHESS_AR_INNER_SECONDS": str(inner_cap), "PYTHONPATH": "/workspace"},
+            env={
+                "CHESS_AR_INNER_SECONDS": str(inner_cap),
+                "PYTHONPATH": "/workspace",
+                "CHESS_AR_AGENT_SESSION": "1",
+                "CHESS_AR_ALLOW_HOLDOUT": "0",
+            },
             workdir="/workspace",
         )
         rec = {

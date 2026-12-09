@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -360,6 +362,18 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=123)
     parser.add_argument("--out", type=str, default=None)
     args = parser.parse_args()
+
+    if (
+        os.environ.get("CHESS_AR_AGENT_SESSION") == "1"
+        and os.environ.get("CHESS_AR_ALLOW_HOLDOUT") != "1"
+        and args.opening_split != "search"
+    ):
+        print(
+            f"Autoresearch guard: --opening-split {args.opening_split!r} is reserved for post-session "
+            "independent verification; use --opening-split search.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
 
     ladder_ratings: dict[str, float] = {}
     if args.opponents.strip() == "ladder":

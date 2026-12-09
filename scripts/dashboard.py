@@ -164,6 +164,19 @@ def _runs_root_fingerprint(runs_root: Path, now: float) -> tuple:
     return tuple(entries)
 
 
+def _session_run_roots(trace_dir: Path, meta: dict | None = None) -> list[Path]:
+    roots: list[Path] = []
+    if meta is None:
+        meta = _safe_read_json(trace_dir / "session_meta.json")
+    ws = meta.get("workspace_dir") if isinstance(meta, dict) else None
+    if isinstance(ws, str) and ws.strip():
+        ws_runs = Path(ws) / "runs"
+        if ws_runs.is_dir():
+            roots.append(ws_runs)
+    roots.extend([trace_dir / "worktree" / "runs", trace_dir / "runs", trace_dir / "raw" / "runs"])
+    return roots
+
+
 def _session_fingerprint(trace_dir: Path, now: float) -> tuple:
     meta_path = trace_dir / "session_meta.json"
     meta_stat = _stat_pair(meta_path)
@@ -197,11 +210,7 @@ def _session_fingerprint(trace_dir: Path, now: float) -> tuple:
             continue
     events.sort()
 
-    run_roots = (
-        _runs_root_fingerprint(trace_dir / "worktree" / "runs", now),
-        _runs_root_fingerprint(trace_dir / "runs", now),
-        _runs_root_fingerprint(trace_dir / "raw" / "runs", now),
-    )
+    run_roots = tuple(_runs_root_fingerprint(r, now) for r in _session_run_roots(trace_dir))
     return (
         meta_stat,
         summary_stat,
@@ -627,7 +636,7 @@ def _load_trace_session(trace_dir: Path, now: float, include_runs: bool) -> dict
 
     runs: list[dict] = []
     if include_runs:
-        run_roots = [trace_dir / "worktree" / "runs", trace_dir / "runs", trace_dir / "raw" / "runs"]
+        run_roots = _session_run_roots(trace_dir, meta)
         runs, anchor_epoch = _collect_runs(
             run_roots, started_epoch, now, usage_timeline=pi_live.get("usage_timeline")
         )
@@ -635,7 +644,7 @@ def _load_trace_session(trace_dir: Path, now: float, include_runs: bool) -> dict
             started_epoch = anchor_epoch
     else:
         # Lightweight summary scan when listing non-active sessions for dropdown.
-        run_dirs = _discover_run_dirs([trace_dir / "worktree" / "runs", trace_dir / "runs", trace_dir / "raw" / "runs"])
+        run_dirs = _discover_run_dirs(_session_run_roots(trace_dir, meta))
         eval_count = 0
         best_elo: float | None = None
         opponents = _ladder_opponents()
@@ -1061,7 +1070,7 @@ def read_run_metrics(session_name: str, run_id: str, max_points: int = 120) -> t
         traces_base = (REPO_ROOT / "traces").resolve()
         if not trace_dir.is_relative_to(traces_base) or not trace_dir.is_dir():
             return HTTPStatus.NOT_FOUND, {"error": "Session not found"}
-        allowed_roots = [trace_dir / "worktree" / "runs", trace_dir / "runs", trace_dir / "raw" / "runs"]
+        allowed_roots = _session_run_roots(trace_dir)
 
     run_dir: Path | None = None
     for root in allowed_roots:

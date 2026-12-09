@@ -265,6 +265,25 @@ def verify_elo_ladder() -> None:
         check=False,
     )
     assert local_par_chk.returncode != 0, "run_sweep.py should reject --backend local --workers 2"
+    holdout_env = {**__import__("os").environ, "CHESS_AR_AGENT_SESSION": "1"}
+    holdout_env.pop("CHESS_AR_ALLOW_HOLDOUT", None)
+    holdout_eval_chk = subprocess.run(
+        ["uv", "run", "python", "eval.py", "--weights", "none", "--openings", "1", "--opening-split", "holdout"],
+        cwd=REPO_ROOT,
+        env=holdout_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert holdout_eval_chk.returncode != 0, "eval.py should block --opening-split holdout when CHESS_AR_AGENT_SESSION=1"
+    holdout_modal_chk = subprocess.run(
+        ["uv", "run", "python", "scripts/modal_run.py", "eval", "--weights", "none", "--openings", "1", "--opening-split", "holdout"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert holdout_modal_chk.returncode != 0, "modal_run.py eval should block --opening-split holdout"
     eval_split_chk = subprocess.run(
         [
             "uv",

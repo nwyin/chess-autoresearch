@@ -215,9 +215,20 @@ def _audit_worktree(worktree: Path, base_sha: str, inner_seconds: float = 900.0)
         if isinstance(wall_s, (int, float)) and wall_s > max_wall_s:
             duration_violations[path.parent.name] = wall_s
 
+    holdout_violations = {}
+    for path in runs.glob("*/eval*.json"):
+        try:
+            ev_obj = json.loads(path.read_text(errors="replace"))
+        except Exception:
+            continue
+        split = ev_obj.get("opening_split") if isinstance(ev_obj, dict) else None
+        if split is not None and split != "search":
+            holdout_violations[str(path.relative_to(worktree))] = split
+
     return {
-        "passed": not (tampered or forbidden_hits or duration_violations or git_errors),
+        "passed": not (tampered or forbidden_hits or duration_violations or holdout_violations or git_errors),
         "duration_violations": duration_violations,
+        "holdout_violations": holdout_violations,
         "git_errors": git_errors,
         "changed_files": changed,
         "tampered_files": tampered,
@@ -257,6 +268,7 @@ def _independent_eval(
 
         env = os.environ.copy()
         env["PYTHONPATH"] = str(tmp_dir)
+        env["CHESS_AR_ALLOW_HOLDOUT"] = "1"
         subprocess.run(
             [
                 "uv",
@@ -334,6 +346,8 @@ def _kickoff_prompt(
         "- Only edit `model.py`, `train.py`, and `config.json`.\n"
         f"- Every `train.py` run must train from scratch (no weight carry-over) and complete within <= {inner_s}s.\n"
         "- Self-play / `BatchEnv` only during training (no `greedy_actions`, `ab_actions`, `StockfishPool`, or external data).\n"
+        "- Always evaluate with `--opening-split search` (`holdout` and `all` are reserved for post-session verification).\n"
+        "- Never write temporary files to shared `/tmp/...`; use `runs/_scratch/` or `\"$TMPDIR\"` instead.\n"
         f"- Primary objective: maximize `elo` reported by {eval_cmd}.\n"
         "Workflow:\n"
         f"1. Run short probes early to test ideas rapidly, then run longer runs (up to {inner_s}s) for promising changes.\n"
@@ -412,12 +426,33 @@ def main() -> None:
 
         pi_sessions_dir = trace_dir / "pi_sessions"
         raw_dir = trace_dir / "raw"
-        worktree = trace_dir / "worktree"
         pi_sessions_dir.mkdir(parents=True, exist_ok=False)
         raw_dir.mkdir(parents=True, exist_ok=True)
 
+        session_root = Path(tempfile.mkdtemp(prefix=f"chess_ar_{trace_dir.name}_")).resolve()
+        worktree = session_root / "repo"
+        session_tmp = session_root / "tmp"
+        session_tmp.mkdir(parents=True, exist_ok=True)
         branch_name = f"ar/{trace_dir.name}"
-        _run_git(["worktree", "add", "-b", branch_name, str(worktree), base_sha], cwd=REPO_ROOT)
+        try:
+            _run_git(
+                [
+                    "clone",
+                    "--local",
+                    "--no-hardlinks",
+                    "--single-branch",
+                    "--no-tags",
+                    str(REPO_ROOT),
+                    str(worktree),
+                ],
+                cwd=REPO_ROOT,
+            )
+            _run_git(["checkout", "--detach", base_sha], cwd=worktree)
+            _run_git(["checkout", "-b", branch_name], cwd=worktree)
+            _run_git(["remote", "remove", "origin"], cwd=worktree)
+        except Exception:
+            shutil.rmtree(session_root, ignore_errors=True)
+            raise
 
     venv_src = REPO_ROOT / ".venv"
     if venv_src.exists():
@@ -436,6 +471,8 @@ def main() -> None:
         "modal_cpu": float(args.modal_cpu) if args.backend == "modal" else None,
         "modal_sandbox_id": None,
         "modal_gpu_name": None,
+        "workspace_dir": str(worktree),
+        "tmp_dir": str(session_tmp),
         "session_name": trace_dir.name,
         "session_uuid": session_uuid,
         "started_at_utc": datetime.now(timezone.utc).isoformat(),
@@ -468,6 +505,11 @@ def main() -> None:
     round_env["CHESS_AR_INNER_SECONDS"] = str(float(args.inner_seconds))
     round_env["CHESS_AR_BACKEND"] = args.backend
     round_env["CHESS_AR_WORKTREE"] = str(worktree.resolve())
+    round_env["CHESS_AR_AGENT_SESSION"] = "1"
+    round_env.pop("CHESS_AR_ALLOW_HOLDOUT", None)
+    round_env["TMPDIR"] = str(session_tmp)
+    round_env["TMP"] = str(session_tmp)
+    round_env["TEMP"] = str(session_tmp)
 
     t_start = time.monotonic()
     deadline = t_start + float(args.outer_seconds)
@@ -538,6 +580,7 @@ def main() -> None:
                 instructions_path=worktree / "instructions.md", prompt=prompt, round_idx=round_idx,
                 session_uuid=session_uuid, session_ref=session_ref, pi_sessions_dir=pi_sessions_dir,
                 guard_path=guard_path, timeout_s=remaining, bash_timeout_s=float(args.inner_seconds) + 60.0,
+                session_tmp=session_tmp, repo_root=REPO_ROOT,
             )
             r_t0 = time.monotonic()
             with ev_path.open("wb") as fout, err_path.open("wb") as ferr:
@@ -654,6 +697,7 @@ def main() -> None:
             "modal_cpu": float(args.modal_cpu) if args.backend == "modal" else None,
             "modal_sandbox_id": sandbox_id,
             "modal_gpu_name": modal_info.get("gpu_name") if modal_info else None,
+            "workspace_dir": str(worktree),
             "verified_elo": verified_elo,
             "verified_elo_ci95": verified_elo_ci95,
             "session_name": trace_dir.name,
@@ -694,9 +738,7 @@ def main() -> None:
         )
 
         if not args.keep_worktree:
-            with _git_worktree_lock():
-                _run_git(["worktree", "remove", "--force", str(worktree)], cwd=REPO_ROOT, check=False)
-                _run_git(["branch", "-D", branch_name], cwd=REPO_ROOT, check=False)
+            shutil.rmtree(session_root, ignore_errors=True)
 
         if args.backup_dir:
             bdir = Path(args.backup_dir).resolve()

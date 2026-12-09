@@ -85,7 +85,9 @@ def check_harness_binary(harness: str) -> str:
 def build_round_command(harness, *, model, thinking, worktree, instructions_path, prompt,
                         round_idx, session_uuid, session_ref, pi_sessions_dir, guard_path,
                         timeout_s: float | None = None,
-                        bash_timeout_s: float = 960.0) -> tuple[list[str], bytes | None]:
+                        bash_timeout_s: float = 960.0,
+                        session_tmp: Path | None = None,
+                        repo_root: Path | None = None) -> tuple[list[str], bytes | None]:
     _validate(harness)
     if harness == "pi":
         cmd = ["pi", "-p", "--mode", "json", "--session-dir", str(pi_sessions_dir),
@@ -140,11 +142,24 @@ def build_round_command(harness, *, model, thinking, worktree, instructions_path
                 if target.exists():
                     cmd.extend(["--readonly-path", str(target)])
             uv_cache = Path(os.environ.get("UV_CACHE_DIR") or (Path.home() / ".cache" / "uv"))
-            for wp in ("/tmp", "/private/var/folders", str(uv_cache)):
+            if session_tmp is not None:
+                writable_paths = [str(session_tmp.resolve()), str(uv_cache)]
+            else:
+                writable_paths = ["/tmp", "/private/var/folders", str(uv_cache)]
+            for wp in writable_paths:
                 cmd.extend(["--writable-path", wp])
-            optmem_dir = Path.home() / ".optmem"
-            if optmem_dir.exists():
-                cmd.extend(["--deny-read-path", str(optmem_dir)])
+
+            deny_reads: list[Path] = [
+                Path.home() / ".optmem",
+                Path.home() / ".codex" / "sessions",
+                Path.home() / ".pi" / "agent" / "sessions",
+            ]
+            if repo_root is not None:
+                rr = Path(repo_root).resolve()
+                deny_reads.extend([rr / ".git", rr / "traces"])
+            for dr in deny_reads:
+                if dr.exists():
+                    cmd.extend(["--deny-read-path", str(dr)])
         else:
             cmd.extend(["-b", "local"])
         return cmd, prompt.encode("utf-8")
