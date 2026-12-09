@@ -9,10 +9,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import py_compile
 import re
 import sys
+import threading
 import time
+from typing import Callable
 from urllib.parse import parse_qs, urlparse
+import uuid
 import webbrowser
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -88,6 +92,266 @@ def _pid_alive(pid: int | None) -> bool:
 
 
 _TAILER = NormalizedEventTailer()
+_CACHE_LOCK = threading.Lock()
+_SESSION_CACHE: dict[tuple[str, bool], tuple[tuple, dict]] = {}
+_META_PID_CACHE: dict[Path, tuple[tuple[int, int] | None, int | None]] = {}
+_WATCHER: _LiveWatcher | None = None
+_CODE_FILES = (SCRIPTS_DIR / "dashboard.py", SCRIPTS_DIR / "harnesses.py")
+
+
+def _stat_pair(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+        return (st.st_size, st.st_mtime_ns)
+    except OSError:
+        return None
+
+
+def _read_meta_pid(meta_path: Path, meta_stat: tuple[int, int] | None) -> int | None:
+    if meta_stat is None:
+        return None
+    with _CACHE_LOCK:
+        cached = _META_PID_CACHE.get(meta_path)
+        if cached is not None and cached[0] == meta_stat:
+            return cached[1]
+    meta = _safe_read_json(meta_path)
+    pid = meta.get("pid") if isinstance(meta, dict) and isinstance(meta.get("pid"), int) else None
+    with _CACHE_LOCK:
+        _META_PID_CACHE[meta_path] = (meta_stat, pid)
+    return pid
+
+
+def _runs_root_fingerprint(runs_root: Path, now: float) -> tuple:
+    if not runs_root.is_dir():
+        return ()
+    entries: list[tuple] = []
+    try:
+        with os.scandir(runs_root) as it:
+            subdirs = sorted(
+                (e for e in it if e.is_dir(follow_symlinks=False) and _is_safe_name(e.name)),
+                key=lambda e: e.name,
+            )
+    except OSError:
+        return ()
+
+    for sub in subdirs:
+        files: list[tuple[str, int, int]] = []
+        has_eval = False
+        metrics_mtime: float | None = None
+        try:
+            with os.scandir(sub.path) as sit:
+                for fe in sit:
+                    name = fe.name
+                    if name == "config.json" or name == "metrics.jsonl" or (
+                        name.startswith("eval") and name.endswith(".json")
+                    ):
+                        try:
+                            st = fe.stat(follow_symlinks=False)
+                        except OSError:
+                            continue
+                        files.append((name, st.st_size, st.st_mtime_ns))
+                        if name.startswith("eval"):
+                            has_eval = True
+                        elif name == "metrics.jsonl":
+                            metrics_mtime = st.st_mtime
+        except OSError:
+            continue
+        files.sort()
+        is_recent_training = (
+            not has_eval and metrics_mtime is not None and (now - metrics_mtime) <= 30.0
+        )
+        entries.append((sub.name, tuple(files), is_recent_training))
+    return tuple(entries)
+
+
+def _session_fingerprint(trace_dir: Path, now: float) -> tuple:
+    meta_path = trace_dir / "session_meta.json"
+    meta_stat = _stat_pair(meta_path)
+    summary_stat = _stat_pair(trace_dir / "summary.json")
+    transcript_stat = _stat_pair(trace_dir / "transcript.html")
+    ind_stat = _stat_pair(trace_dir / "independent_eval.json")
+
+    pid_alive = None
+    if meta_stat is not None and summary_stat is None:
+        pid_alive = _pid_alive(_read_meta_pid(meta_path, meta_stat))
+
+    events: list[tuple[str, str, int, int]] = []
+    for group, directory, prefix in (
+        ("root", trace_dir, "pi_events_round_"),
+        ("raw", trace_dir / "raw", "pi_events_round_"),
+        ("raw", trace_dir / "raw", "events_round_"),
+    ):
+        try:
+            with os.scandir(directory) as it:
+                for fe in it:
+                    name = fe.name
+                    if name.startswith(prefix) and name.endswith(".jsonl"):
+                        try:
+                            if fe.is_file():
+                                st = fe.stat()
+                                events.append((group, name, st.st_size, st.st_mtime_ns))
+                        except OSError:
+                            continue
+        except OSError:
+            continue
+    events.sort()
+
+    run_roots = (
+        _runs_root_fingerprint(trace_dir / "worktree" / "runs", now),
+        _runs_root_fingerprint(trace_dir / "runs", now),
+        _runs_root_fingerprint(trace_dir / "raw" / "runs", now),
+    )
+    return (
+        meta_stat,
+        summary_stat,
+        transcript_stat,
+        ind_stat,
+        pid_alive,
+        tuple(events),
+        run_roots,
+    )
+
+
+def _local_fingerprint(runs_root: Path, now: float) -> tuple:
+    return _runs_root_fingerprint(runs_root, now)
+
+
+def _compute_data_fingerprint(now: float) -> tuple:
+    traces_root = REPO_ROOT / "traces"
+    trace_fps: list[tuple[str, tuple]] = []
+    if traces_root.is_dir():
+        try:
+            with os.scandir(traces_root) as it:
+                dirs = sorted(
+                    (e for e in it if e.is_dir() and _is_safe_name(e.name)),
+                    key=lambda e: e.name,
+                )
+        except OSError:
+            dirs = []
+        for d in dirs:
+            trace_fps.append((d.name, _session_fingerprint(Path(d.path), now)))
+    local_fp = _local_fingerprint(REPO_ROOT / "runs", now)
+    return (tuple(trace_fps), local_fp)
+
+
+class _LiveWatcher:
+    """Background filesystem watcher driving SSE updates and server auto-reload."""
+
+    def __init__(
+        self,
+        poll_interval: float = 0.5,
+        watch_code: bool = False,
+        on_server_reload: Callable[[], None] | None = None,
+    ) -> None:
+        self.boot_id = uuid.uuid4().hex[:12]
+        self.poll_interval = poll_interval
+        self.watch_code = watch_code
+        self.on_server_reload = on_server_reload
+        self.data_rev = 0
+        self.html_rev = 0
+        self.reload_server = False
+        self._cond = threading.Condition()
+        self._stopped = False
+        self._last_data_fp: tuple | None = None
+        self._last_html_stat: tuple[int, int] | None = _stat_pair(DASHBOARD_HTML)
+        self._last_code_stats: dict[Path, tuple[int, int] | None] = {
+            p: _stat_pair(p) for p in _CODE_FILES
+        }
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        self._last_data_fp = _compute_data_fingerprint(time.time())
+        self._last_html_stat = _stat_pair(DASHBOARD_HTML)
+        self._last_code_stats = {p: _stat_pair(p) for p in _CODE_FILES}
+        self._thread = threading.Thread(target=self._run, name="dashboard-watcher", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        with self._cond:
+            self._stopped = True
+            self._cond.notify_all()
+
+    def snapshot_revs(self) -> tuple[int, int]:
+        with self._cond:
+            return self.data_rev, self.html_rev
+
+    def wait_for_change(
+        self, last_data_rev: int, last_html_rev: int, timeout: float = 15.0
+    ) -> tuple[bool, int, int, bool]:
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            while (
+                not self._stopped
+                and self.data_rev == last_data_rev
+                and self.html_rev == last_html_rev
+            ):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._cond.wait(timeout=remaining)
+            changed = (self.data_rev != last_data_rev) or (self.html_rev != last_html_rev)
+            return changed, self.data_rev, self.html_rev, self._stopped
+
+    def _run(self) -> None:
+        while True:
+            with self._cond:
+                if self._stopped:
+                    return
+            try:
+                now = time.time()
+                data_fp = _compute_data_fingerprint(now)
+                html_stat = _stat_pair(DASHBOARD_HTML)
+                data_changed = data_fp != self._last_data_fp
+                html_changed = html_stat != self._last_html_stat
+
+                if data_changed or html_changed:
+                    with self._cond:
+                        if self._stopped:
+                            return
+                        if data_changed:
+                            self._last_data_fp = data_fp
+                            self.data_rev += 1
+                        if html_changed:
+                            self._last_html_stat = html_stat
+                            self.html_rev += 1
+                        self._cond.notify_all()
+
+                if self.watch_code:
+                    changed_code: list[Path] = []
+                    for p in _CODE_FILES:
+                        cur_stat = _stat_pair(p)
+                        if cur_stat != self._last_code_stats.get(p):
+                            self._last_code_stats[p] = cur_stat
+                            if cur_stat is not None:
+                                changed_code.append(p)
+                    if changed_code:
+                        compile_ok = True
+                        for p in changed_code:
+                            try:
+                                py_compile.compile(str(p), doraise=True)
+                            except py_compile.PyCompileError as exc:
+                                print(
+                                    f"[dashboard] skipping reload due to syntax error in {p.name}: {exc.msg}",
+                                    file=sys.stderr,
+                                    flush=True,
+                                )
+                                compile_ok = False
+                                break
+                        if compile_ok:
+                            self.reload_server = True
+                            self.stop()
+                            if self.on_server_reload is not None:
+                                self.on_server_reload()
+                            return
+            except Exception as exc:
+                print(f"[dashboard] watcher error: {exc}", file=sys.stderr, flush=True)
+
+            with self._cond:
+                if self._stopped:
+                    return
+                self._cond.wait(timeout=self.poll_interval)
 
 
 def _read_latest_metric(metrics_path: Path) -> tuple[dict | None, float | None]:
@@ -532,6 +796,59 @@ def _load_local_session(runs_root: Path, now: float, include_runs: bool) -> dict
     return out
 
 
+def _cached_trace_session(trace_dir: Path, now: float, include_runs: bool) -> dict:
+    key = (f"trace:{trace_dir.name}", include_runs)
+    fp = _session_fingerprint(trace_dir, now)
+    with _CACHE_LOCK:
+        cached = _SESSION_CACHE.get(key)
+        if cached is not None and cached[0] == fp:
+            out = dict(cached[1])
+            started = out.get("started_at_epoch")
+            if out.get("status") == "live" and isinstance(started, (int, float)):
+                out["elapsed_s"] = round(max(0.0, now - float(started)), 1)
+            return out
+    loaded = _load_trace_session(trace_dir, now, include_runs=include_runs)
+    with _CACHE_LOCK:
+        _SESSION_CACHE[key] = (fp, loaded)
+    return dict(loaded)
+
+
+def _cached_local_session(runs_root: Path, now: float, include_runs: bool) -> dict | None:
+    key = ("local", include_runs)
+    fp = _local_fingerprint(runs_root, now)
+    with _CACHE_LOCK:
+        cached = _SESSION_CACHE.get(key)
+        if cached is not None and cached[0] == fp:
+            out = dict(cached[1])
+            started = out.get("started_at_epoch")
+            if out.get("status") == "live" and isinstance(started, (int, float)):
+                out["elapsed_s"] = round(max(0.0, now - float(started)), 1)
+            return out
+    loaded = _load_local_session(runs_root, now, include_runs=include_runs)
+    if loaded is not None:
+        with _CACHE_LOCK:
+            _SESSION_CACHE[key] = (fp, loaded)
+        return dict(loaded)
+    return None
+
+
+def _prune_session_cache(valid_trace_names: set[str], has_local: bool) -> None:
+    with _CACHE_LOCK:
+        stale_keys = [
+            k
+            for k in _SESSION_CACHE
+            if (k[0] == "local" and not has_local)
+            or (k[0].startswith("trace:") and k[0][6:] not in valid_trace_names)
+        ]
+        for k in stale_keys:
+            _SESSION_CACHE.pop(k, None)
+        stale_meta = [
+            p for p in _META_PID_CACHE if p.parent.name not in valid_trace_names
+        ]
+        for p in stale_meta:
+            _META_PID_CACHE.pop(p, None)
+
+
 def build_state(selected_session: str | None = None) -> dict:
     now = time.time()
     ladder = load_ladder()
@@ -550,6 +867,7 @@ def build_state(selected_session: str | None = None) -> dict:
     has_local = runs_root.is_dir() and bool(_discover_run_dirs([runs_root]))
     if has_local:
         available_names.append("local")
+    _prune_session_cache({d.name for d in trace_dirs}, has_local)
 
     active_name: str | None = None
     if selected_session and _is_safe_name(selected_session) and selected_session in available_names:
@@ -562,21 +880,23 @@ def build_state(selected_session: str | None = None) -> dict:
 
     for d in trace_dirs:
         is_active = d.name == active_name
-        loaded = _load_trace_session(d, now, include_runs=is_active)
+        loaded = _cached_trace_session(d, now, include_runs=is_active)
         if is_active:
             active_detail = loaded
         sessions_summary.append({k: v for k, v in loaded.items() if k != "runs"})
 
     if has_local:
         is_active = active_name == "local"
-        local_loaded = _load_local_session(runs_root, now, include_runs=is_active)
+        local_loaded = _cached_local_session(runs_root, now, include_runs=is_active)
         if local_loaded is not None:
             if is_active:
                 active_detail = local_loaded
             sessions_summary.append({k: v for k, v in local_loaded.items() if k != "runs"})
 
+    data_rev = _WATCHER.snapshot_revs()[0] if _WATCHER is not None else 0
     return {
         "server_time_utc": datetime.now(timezone.utc).isoformat(),
+        "data_rev": data_rev,
         "ladder": {
             "gauntlet": ladder.get("gauntlet", []),
             "ratings": ladder.get("ratings", {}),
@@ -623,6 +943,17 @@ def _trajectory_entry(loaded: dict) -> dict:
     param_count = ind_eval.get("param_count") if isinstance(ind_eval.get("param_count"), int) else best_param_count
     verified_elo = loaded.get("verified_elo")
     verified_elo_ci95 = ind_eval.get("elo_ci95") if verified_elo is not None else None
+    training_run = None
+    for r in reversed(runs):
+        if r.get("status") == "training":
+            lm = r.get("latest_metric") if isinstance(r.get("latest_metric"), dict) else {}
+            training_run = {
+                "run_id": r["run_id"],
+                "tag": r["tag"],
+                "wall_min": r.get("wall_min"),
+                "step": lm.get("step"),
+            }
+            break
     model = str(loaded.get("model") or "unknown")
     return {
         "session_name": loaded["session_name"],
@@ -631,6 +962,8 @@ def _trajectory_entry(loaded: dict) -> dict:
         "harness": loaded.get("harness") or "pi",
         "thinking": loaded.get("thinking"),
         "status": loaded.get("status"),
+        "current_activity": loaded.get("current_activity"),
+        "training_run": training_run,
         "audit_passed": loaded.get("audit_passed"),
         "verified_elo": verified_elo,
         "verified_elo_ci95": verified_elo_ci95,
@@ -665,13 +998,16 @@ def build_compare(include_local: bool = False) -> dict:
             reverse=True,
         )
 
+    has_local = include_local and runs_root.is_dir() and bool(_discover_run_dirs([runs_root]))
+    _prune_session_cache({d.name for d in trace_dirs}, has_local)
+
     trajectories: list[dict] = []
     for d in trace_dirs:
-        loaded = _load_trace_session(d, now, include_runs=True)
+        loaded = _cached_trace_session(d, now, include_runs=True)
         trajectories.append(_trajectory_entry(loaded))
 
-    if include_local and runs_root.is_dir() and _discover_run_dirs([runs_root]):
-        local_loaded = _load_local_session(runs_root, now, include_runs=True)
+    if has_local:
+        local_loaded = _cached_local_session(runs_root, now, include_runs=True)
         if local_loaded is not None:
             trajectories.append(_trajectory_entry(local_loaded))
 
@@ -686,8 +1022,10 @@ def build_compare(include_local: bool = False) -> dict:
         reverse=True,
     )
 
+    data_rev = _WATCHER.snapshot_revs()[0] if _WATCHER is not None else 0
     return {
         "server_time_utc": datetime.now(timezone.utc).isoformat(),
+        "data_rev": data_rev,
         "ladder": {
             "gauntlet": ladder.get("gauntlet", []),
             "ratings": ladder.get("ratings", {}),
@@ -765,12 +1103,13 @@ def read_run_metrics(session_name: str, run_id: str, max_points: int = 120) -> t
                 )
 
     sampled = _downsample(points, max_points)
+    best_ev, _ = _best_eval(run_dir, _ladder_opponents())
     return HTTPStatus.OK, {
         "session": session_name,
         "run_id": run_id,
         "total_points": len(points),
         "config": _compact_config(_safe_read_json(run_dir / "config.json")),
-        "eval": _strip_eval(_safe_read_json(run_dir / "eval.json")),
+        "eval": _strip_eval(best_ev),
         "points": sampled,
     }
 
@@ -839,6 +1178,18 @@ def _resolve_transcript_path(raw_path: str) -> Path | None:
     return candidate
 
 
+_WATCHER_INIT_LOCK = threading.Lock()
+
+
+def _get_or_create_watcher() -> _LiveWatcher:
+    global _WATCHER
+    with _WATCHER_INIT_LOCK:
+        if _WATCHER is None:
+            _WATCHER = _LiveWatcher(watch_code=False)
+            _WATCHER.start()
+        return _WATCHER
+
+
 class DashboardHandler(BaseHTTPRequestHandler):
     verbose_logs = False
 
@@ -861,6 +1212,64 @@ class DashboardHandler(BaseHTTPRequestHandler):
         body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
         self._send_bytes(status, "application/json; charset=utf-8", body)
 
+    def _write_sse(
+        self,
+        event: str | None = None,
+        payload: dict | None = None,
+        comment: str | None = None,
+    ) -> bool:
+        try:
+            if comment is not None:
+                msg = f": {comment}\n\n"
+            else:
+                lines: list[str] = []
+                if event is not None:
+                    lines.append(f"event: {event}")
+                data_str = json.dumps(payload if payload is not None else {}, separators=(",", ":"))
+                lines.append(f"data: {data_str}")
+                msg = "\n".join(lines) + "\n\n"
+            self.wfile.write(msg.encode("utf-8"))
+            self.wfile.flush()
+            return True
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return False
+
+    def _handle_events(self) -> None:
+        watcher = _get_or_create_watcher()
+        self.close_connection = True
+        try:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-transform")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
+
+        cur_d, cur_h = watcher.snapshot_revs()
+        if not self._write_sse(
+            "hello",
+            {"boot_id": watcher.boot_id, "data_rev": cur_d, "html_rev": cur_h},
+        ):
+            return
+
+        while True:
+            changed, new_d, new_h, stopped = watcher.wait_for_change(cur_d, cur_h, timeout=15.0)
+            if stopped:
+                break
+            if new_h != cur_h:
+                cur_h = new_h
+                if not self._write_sse("reload", {"html_rev": new_h}):
+                    break
+            if new_d != cur_d:
+                cur_d = new_d
+                if not self._write_sse("data", {"data_rev": new_d}):
+                    break
+            if not changed:
+                if not self._write_sse(comment="ping"):
+                    break
+
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         path = parsed.path
@@ -871,6 +1280,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Missing {DASHBOARD_HTML}"})
                 return
             self._send_bytes(HTTPStatus.OK, "text/html; charset=utf-8", DASHBOARD_HTML.read_bytes())
+            return
+
+        if path == "/api/events":
+            self._handle_events()
             return
 
         if path == "/api/state":
@@ -908,18 +1321,42 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
+    global _WATCHER
     parser = argparse.ArgumentParser(description="Live HTTP dashboard for chess-autoresearch")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")
     parser.add_argument("--open", action="store_true", help="Open dashboard URL in default browser")
     parser.add_argument("--verbose", action="store_true", help="Log HTTP requests to stderr")
+    parser.add_argument(
+        "--no-reload",
+        action="store_true",
+        help="Disable automatic Python server restart when dashboard.py or harnesses.py changes",
+    )
+    parser.add_argument(
+        "--poll-interval",
+        type=float,
+        default=0.5,
+        help="Filesystem watcher poll interval in seconds (default: 0.5)",
+    )
     args = parser.parse_args()
 
     assert 1 <= args.port <= 65535, f"Invalid port: {args.port}"
+    assert 0.05 <= args.poll_interval <= 30.0, f"Invalid poll interval: {args.poll_interval}"
     DashboardHandler.verbose_logs = args.verbose
 
     ThreadingHTTPServer.allow_reuse_address = True
+    ThreadingHTTPServer.daemon_threads = True
     server = ThreadingHTTPServer((args.host, args.port), DashboardHandler)
+
+    watcher = _LiveWatcher(
+        poll_interval=args.poll_interval,
+        watch_code=not args.no_reload,
+        on_server_reload=server.shutdown,
+    )
+    with _WATCHER_INIT_LOCK:
+        _WATCHER = watcher
+    watcher.start()
+
     url = f"http://{args.host}:{args.port}"
     print(f"chess-autoresearch dashboard listening on {url}", flush=True)
     if args.open:
@@ -929,7 +1366,16 @@ def main() -> None:
     except KeyboardInterrupt:
         print("\nShutting down dashboard.", flush=True)
     finally:
+        watcher.stop()
         server.server_close()
+
+    if watcher.reload_server:
+        print("Detected server code change, reloading dashboard...", flush=True)
+        filtered_args = [a for a in sys.argv[1:] if a != "--open"]
+        os.execv(
+            sys.executable,
+            [sys.executable, "-u", str(Path(__file__).resolve()), *filtered_args],
+        )
 
 
 if __name__ == "__main__":
