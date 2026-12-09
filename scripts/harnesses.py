@@ -184,18 +184,147 @@ def _error_text(value):
     return str(value)
 
 
+def summarize_cache(cache_timeline: list[dict]) -> dict:
+    prompt_tokens = 0
+    cache_read = 0
+    cache_write = 0
+    uncached_in = 0
+    peak_ctx = 0
+    busts = 0
+    ttl_misses = 0
+    compactions = 0
+    context_edits = 0
+    edit_kept_pcts: list[float] = []
+    notable: list[dict] = []
+
+    for row in cache_timeline:
+        prompt_tokens += int(row.get("ctx_tokens") or 0)
+        cache_read += int(row.get("cache_read") or 0)
+        cache_write += int(row.get("cache_write") or 0)
+        uncached_in += int(row.get("uncached_in") or 0)
+        peak_ctx = max(peak_ctx, int(row.get("ctx_tokens") or 0))
+        kind = row.get("interaction")
+        if kind == "cache_bust":
+            busts += 1
+        elif kind == "ttl_miss":
+            ttl_misses += 1
+        elif kind == "post_compaction":
+            compactions += 1
+        elif kind == "post_context_edit":
+            context_edits += 1
+            if isinstance(row.get("prefix_kept_pct"), (int, float)):
+                edit_kept_pcts.append(float(row["prefix_kept_pct"]))
+        if kind in ("post_compaction", "post_context_edit", "ttl_miss", "cache_bust"):
+            notable.append(
+                {
+                    "turn": row.get("turn"),
+                    "epoch": row.get("epoch"),
+                    "gap_s": row.get("gap_s"),
+                    "interaction": kind,
+                    "ctx_tokens": row.get("ctx_tokens"),
+                    "prev_ctx": row.get("prev_ctx"),
+                    "cache_read": row.get("cache_read"),
+                    "uncached_in": row.get("uncached_in"),
+                    "hit_pct": row.get("hit_pct"),
+                    "prefix_kept_pct": row.get("prefix_kept_pct"),
+                    "compaction_meta": row.get("compaction_meta"),
+                    "context_edit_meta": row.get("context_edit_meta"),
+                }
+            )
+
+    return {
+        "prompt_tokens": prompt_tokens,
+        "cache_read_tokens": cache_read,
+        "cache_write_tokens": cache_write,
+        "uncached_input_tokens": uncached_in,
+        "cache_hit_pct": round(100.0 * cache_read / prompt_tokens, 2) if prompt_tokens > 0 else None,
+        "peak_ctx_tokens": peak_ctx,
+        "llm_calls": len(cache_timeline),
+        "cache_busts": busts,
+        "ttl_misses": ttl_misses,
+        "compactions": compactions,
+        "context_edits": context_edits,
+        "context_edit_prefix_kept_avg_pct": (
+            round(sum(edit_kept_pcts) / len(edit_kept_pcts), 1) if edit_kept_pcts else None
+        ),
+        "notable_events": notable,
+    }
+
+
 class _Trace:
     def __init__(self, harness):
         _validate(harness)
+        self.cache_timeline: list[dict] = []
+        self._prev_ctx = 0
+        self._prev_epoch: float | None = None
+        self._pending_compaction: dict | None = None
+        self._pending_ctx_edit: dict | None = None
         self.data = dict(harness=harness, rounds=0, assistant_turns=0, tool_calls={},
                          total_tool_calls=0, guard_blocks=0, context_edits=0, context_reverts=0,
-                         usage=empty_usage(), errors=[], current_activity=None,
-                         last_event_epoch=None, session_ref=None, usage_timeline=[])
+                         usage=empty_usage(), cache_summary=summarize_cache([]), errors=[],
+                         current_activity=None, last_event_epoch=None, session_ref=None,
+                         usage_timeline=[])
         self.consume = getattr(self, "_" + harness)
         self.freehand_counts = {}
         self.freehand_assistant_usage = False
         self.claude_assistant_usage = False
         self.files = {}
+
+    def _record_cache_turn(self, *, uncached_in: int, cache_read: int, cache_write: int,
+                           output: int, cost_usd: float) -> None:
+        ctx = int(uncached_in) + int(cache_read) + int(cache_write)
+        if ctx <= 0:
+            return
+        epoch = self.data["last_event_epoch"]
+        gap_s = (
+            round(max(0.0, float(epoch) - float(self._prev_epoch)), 1)
+            if isinstance(epoch, (int, float)) and isinstance(self._prev_epoch, (int, float))
+            else 0.0
+        )
+        hit_pct = round(100.0 * cache_read / ctx, 1)
+        overlap_denom = min(ctx, self._prev_ctx)
+        prefix_kept_pct = (
+            round(min(100.0, 100.0 * cache_read / overlap_denom), 1)
+            if overlap_denom > 0
+            else None
+        )
+        if self._prev_ctx == 0:
+            interaction = "cold_start"
+        elif self._pending_compaction is not None:
+            interaction = "post_compaction"
+        elif self._pending_ctx_edit is not None:
+            interaction = "post_context_edit"
+        elif self._prev_ctx >= 4000 and cache_read < 0.5 * overlap_denom:
+            interaction = "ttl_miss" if gap_s >= 240.0 else "cache_bust"
+        elif hit_pct >= 70.0 or (overlap_denom > 0 and cache_read >= 0.85 * overlap_denom):
+            interaction = "hit"
+        else:
+            interaction = "partial_hit"
+
+        row: dict = {
+            "turn": len(self.cache_timeline) + 1,
+            "epoch": epoch,
+            "gap_s": gap_s,
+            "ctx_tokens": ctx,
+            "cache_read": int(cache_read),
+            "cache_write": int(cache_write),
+            "uncached_in": int(uncached_in),
+            "output": int(output),
+            "hit_pct": hit_pct,
+            "prev_ctx": self._prev_ctx,
+            "prefix_kept_pct": prefix_kept_pct,
+            "cost_usd": round(float(cost_usd), 6),
+            "interaction": interaction,
+        }
+        if self._pending_compaction is not None:
+            row["compaction_meta"] = self._pending_compaction
+        if self._pending_ctx_edit is not None:
+            row["context_edit_meta"] = self._pending_ctx_edit
+        self.cache_timeline.append(row)
+        self._prev_ctx = ctx
+        self._prev_epoch = epoch
+        self._pending_compaction = None
+        self._pending_ctx_edit = None
 
     def tool(self, name):
         calls = self.data["tool_calls"]
@@ -240,7 +369,13 @@ class _Trace:
                 self.data["errors"].append(str(msg["errorMessage"]))
             raw = msg.get("usage")
         elif kind == "compaction_end":
-            raw = (ev.get("result") or {}).get("usage") or ev.get("usage")
+            res = ev.get("result") or {}
+            raw = res.get("usage") or ev.get("usage")
+            if isinstance(res, dict) and not ev.get("aborted"):
+                self._pending_compaction = {
+                    "tokens_before": res.get("tokensBefore"),
+                    "est_after": res.get("estimatedTokensAfter"),
+                }
         elif kind in ("tool_execution_start", "tool_execution_end"):
             self.data["current_activity"] = ev.get("toolName") or kind
             if kind == "tool_execution_end" and ev.get("isError"):
@@ -253,11 +388,19 @@ class _Trace:
         else:
             return
         if raw:
-            counts = {k: raw.get(k, 0) for k in ("input", "output", "cacheRead", "cacheWrite",
-                                                  "reasoning", "totalTokens")}
-            counts["cost_total"] = (raw.get("cost") or {}).get("total", 0.0)
+            counts = {k: int(raw.get(k) or 0) for k in ("input", "output", "cacheRead", "cacheWrite",
+                                                        "reasoning", "totalTokens")}
+            counts["cost_total"] = float((raw.get("cost") or {}).get("total") or 0.0)
             if kind == "compaction_end":
                 counts.update(compaction_tokens=counts["totalTokens"], compaction_cost=counts["cost_total"])
+            else:
+                self._record_cache_turn(
+                    uncached_in=counts["input"],
+                    cache_read=counts["cacheRead"],
+                    cache_write=counts["cacheWrite"],
+                    output=counts["output"],
+                    cost_usd=counts["cost_total"],
+                )
             self.record(counts)
 
     def _codex(self, ev, kind):
@@ -273,7 +416,16 @@ class _Trace:
                 elif name == "agent_message":
                     self.data["assistant_turns"] += 1
         elif kind == "turn.completed":
-            self.record(_tokens(ev.get("usage") or {}, "cached_input_tokens", "cache_write_input_tokens"))
+            counts = _tokens(ev.get("usage") or {}, "cached_input_tokens", "cache_write_input_tokens")
+            uncached = max(0, counts["input"] - counts["cacheRead"] - counts["cacheWrite"])
+            self._record_cache_turn(
+                uncached_in=uncached,
+                cache_read=counts["cacheRead"],
+                cache_write=counts["cacheWrite"],
+                output=counts["output"],
+                cost_usd=float(counts.get("cost_total") or 0.0),
+            )
+            self.record(counts)
         elif kind in ("error", "turn.failed"):
             self.data["errors"].append(_error_text(ev.get("error") or ev.get("message") or kind))
 
@@ -290,8 +442,16 @@ class _Trace:
                     self.tool(name)
                     self.data["current_activity"] = name
             if msg.get("usage"):
-                self.record(_tokens(msg["usage"], "cache_read_input_tokens", "cache_creation_input_tokens",
-                                    separate_cache=True))
+                counts = _tokens(msg["usage"], "cache_read_input_tokens", "cache_creation_input_tokens",
+                                 separate_cache=True)
+                self._record_cache_turn(
+                    uncached_in=counts["input"],
+                    cache_read=counts["cacheRead"],
+                    cache_write=counts["cacheWrite"],
+                    output=counts["output"],
+                    cost_usd=0.0,
+                )
+                self.record(counts)
                 self.claude_assistant_usage = True
         elif kind == "result":
             counts = {}
@@ -299,6 +459,18 @@ class _Trace:
                 counts = _tokens(ev.get("usage") or {}, "cache_read_input_tokens",
                                  "cache_creation_input_tokens", separate_cache=True)
             counts["cost_total"] = ev.get("total_cost_usd", 0.0)
+            if not self.claude_assistant_usage:
+                self._record_cache_turn(
+                    uncached_in=counts.get("input", 0),
+                    cache_read=counts.get("cacheRead", 0),
+                    cache_write=counts.get("cacheWrite", 0),
+                    output=counts.get("output", 0),
+                    cost_usd=float(counts["cost_total"] or 0.0),
+                )
+            elif self.cache_timeline:
+                self.cache_timeline[-1]["cost_usd"] = round(
+                    self.cache_timeline[-1]["cost_usd"] + float(counts["cost_total"] or 0.0), 6
+                )
             self.record(counts)
             if ev.get("is_error"):
                 self.data["errors"].append(_error_text(ev.get("result") or ev.get("errors") or "result error"))
@@ -319,6 +491,13 @@ class _Trace:
                 }
                 counts["totalTokens"] = int(raw.get("totalTokens") or (counts["input"] + counts["output"]))
                 counts["cost_total"] = float((raw.get("cost") or {}).get("total") or 0.0)
+                self._record_cache_turn(
+                    uncached_in=counts["input"],
+                    cache_read=counts["cacheRead"],
+                    cache_write=counts["cacheWrite"],
+                    output=counts["output"],
+                    cost_usd=counts["cost_total"],
+                )
                 self.record(counts)
                 self.freehand_assistant_usage = True
         elif kind == "model_call":
@@ -333,6 +512,13 @@ class _Trace:
             self.data["current_activity"] = "thinking"
         elif kind == "context_edit":
             self.data["context_edits"] += 1
+            self._pending_ctx_edit = {
+                "when": ev.get("when"),
+                "items_before": ev.get("itemsBefore"),
+                "items_after": ev.get("itemsAfter"),
+                "bytes_before": ev.get("bytesBefore"),
+                "bytes_after": ev.get("bytesAfter"),
+            }
         elif kind == "context_revert":
             self.data["context_reverts"] += 1
         elif kind == "error":
@@ -359,6 +545,13 @@ class _Trace:
                     old = previous.get(key, 0)
                     previous[key] = max(amount, old)
                     deltas[key] = previous[key] - old
+                self._record_cache_turn(
+                    uncached_in=int(deltas.get("input") or 0),
+                    cache_read=int(deltas.get("cacheRead") or 0),
+                    cache_write=int(deltas.get("cacheWrite") or 0),
+                    output=int(deltas.get("output") or 0),
+                    cost_usd=float(deltas.get("cost_total") or 0.0),
+                )
                 self.record(deltas)
 
     def read(self, path, stat):
@@ -386,10 +579,13 @@ class _Trace:
         self.files[path] = (stat.st_dev, offset, stat.st_ino, stat.st_size, stat.st_mtime_ns)
 
 
-def parse_harness_events(event_files: list[Path], harness: str = "pi") -> dict:
+def parse_harness_events(event_files: list[Path], harness: str = "pi", *, include_cache_timeline: bool = False) -> dict:
     trace = _Trace(harness)
     for path in sorted(set(event_files), key=_round_key):
         trace.read(path, path.stat())
+    trace.data["cache_summary"] = summarize_cache(trace.cache_timeline)
+    if include_cache_timeline:
+        trace.data["cache_timeline"] = list(trace.cache_timeline)
     return trace.data
 
 
@@ -398,7 +594,7 @@ class NormalizedEventTailer:
         self._lock = threading.Lock()
         self._traces = {}
 
-    def snapshot(self, trace_dir: Path, harness: str = "pi") -> dict:
+    def snapshot(self, trace_dir: Path, harness: str = "pi", *, include_cache_timeline: bool = False) -> dict:
         key = (str(trace_dir.resolve()), harness)
         with self._lock:
             trace = self._traces.get(key)
@@ -417,10 +613,17 @@ class NormalizedEventTailer:
                 trace = None
             if trace is None:
                 trace = self._traces[key] = _Trace(harness)
+            updated = False
             for path, stat in stats.items():
                 if path not in trace.files or trace.files[path][3:] != (stat.st_size, stat.st_mtime_ns):
                     trace.read(path, stat)
-            return copy.deepcopy(trace.data)
+                    updated = True
+            if updated or "cache_summary" not in trace.data:
+                trace.data["cache_summary"] = summarize_cache(trace.cache_timeline)
+            snap = copy.deepcopy(trace.data)
+            if include_cache_timeline:
+                snap["cache_timeline"] = copy.deepcopy(trace.cache_timeline)
+            return snap
 
 
 def lookup_usage_at(usage_timeline: list[dict], epoch: float | None) -> tuple[int | None, float | None]:
