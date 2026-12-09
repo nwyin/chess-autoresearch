@@ -216,7 +216,16 @@ def verify_elo_ladder() -> None:
         check=False,
     )
     assert pi_help.returncode == 0, f"run_autoresearch.py --help failed: {pi_help.stderr}"
-    print("[PASS] 900s hard cap, self-play-only, and Pi harness CLI checks")
+    assert (REPO_ROOT / "web" / "dashboard.html").is_file(), "Missing web/dashboard.html"
+    dash_help = subprocess.run(
+        ["uv", "run", "python", "scripts/dashboard.py", "--help"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert dash_help.returncode == 0, f"dashboard.py --help failed: {dash_help.stderr}"
+    print("[PASS] 900s hard cap, self-play-only, Pi harness, and dashboard CLI checks")
 
 
 def verify_mlx_smoke_and_trace() -> None:

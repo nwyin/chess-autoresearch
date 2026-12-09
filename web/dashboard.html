@@ -1,0 +1,1163 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>chess-autoresearch · Live Dashboard</title>
+  <style>
+    :root {
+      --bg: #f6f6f3;
+      --card: #ffffff;
+      --ink: #151513;
+      --muted: #6b6a64;
+      --border: #e4e4de;
+      --subtle: #efefea;
+      --accent: #2563eb;
+      --best: #0f766e;
+      --live: #15803d;
+      --warn: #b45309;
+      --danger: #b91c1c;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .wrap {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 20px 24px 40px;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 18px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--muted);
+    }
+
+    .pill.live {
+      color: var(--live);
+      border-color: #bbf7d0;
+      background: #f0fdf4;
+    }
+
+    .pill.done {
+      color: var(--best);
+      border-color: #99f6e4;
+      background: #f0fdfa;
+    }
+
+    .pill.stopped {
+      color: var(--warn);
+      border-color: #fde68a;
+      background: #fffbeb;
+    }
+
+    .dot-pulse {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+      display: inline-block;
+    }
+
+    .pill.live .dot-pulse {
+      animation: pulse 1.6s ease-in-out infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.35; transform: scale(0.8); }
+    }
+
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    select, button, .btn-link {
+      font-family: var(--sans);
+      font-size: 13px;
+      color: var(--ink);
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    select {
+      font-family: var(--mono);
+      font-size: 12px;
+      max-width: 280px;
+    }
+
+    button:hover, .btn-link:hover {
+      background: var(--subtle);
+    }
+
+    button.active {
+      border-color: var(--best);
+      color: var(--best);
+      background: #f0fdfa;
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+
+    @media (max-width: 980px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px 16px;
+    }
+
+    .kpi-label {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+
+    .kpi-value {
+      font-family: var(--mono);
+      font-size: 22px;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .kpi-sub {
+      margin-top: 3px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .chart-card {
+      position: relative;
+      margin-bottom: 16px;
+    }
+
+    .card-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+
+    .card-title {
+      font-size: 14px;
+      font-weight: 650;
+      margin: 0;
+    }
+
+    .card-meta {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+
+    .legend {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+
+    .swatch-line {
+      width: 14px;
+      height: 2px;
+      display: inline-block;
+    }
+
+    .chart-wrap {
+      position: relative;
+      width: 100%;
+    }
+
+    svg.main-chart {
+      width: 100%;
+      height: auto;
+      display: block;
+      overflow: visible;
+    }
+
+    .tooltip {
+      position: absolute;
+      pointer-events: none;
+      background: #151513;
+      color: #f6f6f3;
+      padding: 8px 10px;
+      border-radius: 6px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      line-height: 1.45;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
+      z-index: 20;
+      min-width: 190px;
+      display: none;
+    }
+
+    .main-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+
+    @media (max-width: 980px) {
+      .main-grid { grid-template-columns: 1fr; }
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }
+
+    th {
+      text-align: left;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      padding: 8px 8px;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+
+    td {
+      padding: 8px 8px;
+      border-bottom: 1px solid var(--subtle);
+      font-family: var(--mono);
+      font-size: 12px;
+      vertical-align: middle;
+      white-space: nowrap;
+    }
+
+    tbody tr {
+      cursor: pointer;
+      transition: background 0.1s ease;
+    }
+
+    tbody tr:hover {
+      background: #fafaf7;
+    }
+
+    tbody tr.selected {
+      background: #f0fdfa;
+    }
+
+    .tag-cell {
+      font-family: var(--sans);
+      font-weight: 550;
+      color: var(--ink);
+    }
+
+    .sub-id {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--muted);
+      display: block;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-family: var(--mono);
+      font-size: 10.5px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      background: var(--subtle);
+    }
+
+    .badge.best {
+      color: var(--best);
+      border-color: #99f6e4;
+      background: #f0fdfa;
+    }
+
+    .badge.eval {
+      color: var(--accent);
+      border-color: #bfdbfe;
+      background: #eff6ff;
+    }
+
+    .badge.train {
+      color: var(--live);
+      border-color: #bbf7d0;
+      background: #f0fdf4;
+    }
+
+    .spark-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-top: 10px;
+    }
+
+    .spark-box {
+      border: 1px solid var(--subtle);
+      border-radius: 6px;
+      padding: 8px 10px;
+      background: #fcfcfa;
+    }
+
+    .spark-head {
+      display: flex;
+      justify-content: space-between;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+
+    .spark-val {
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    .rungs-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 6px;
+      margin-top: 10px;
+    }
+
+    .rung-chip {
+      border: 1px solid var(--subtle);
+      background: #fafaf7;
+      border-radius: 5px;
+      padding: 5px 7px;
+      font-family: var(--mono);
+      font-size: 11px;
+    }
+
+    .rung-name {
+      color: var(--muted);
+      font-size: 10px;
+      display: block;
+    }
+
+    .cfg-line {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 6px;
+      word-break: break-word;
+    }
+
+    .empty-msg {
+      padding: 28px 12px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <h1>chess-autoresearch</h1>
+        <span id="status-pill" class="pill"><span class="dot-pulse"></span><span id="status-text">LOADING</span></span>
+        <span id="model-meta" class="card-meta"></span>
+      </div>
+      <div class="controls">
+        <select id="session-select" aria-label="Select research session"></select>
+        <button id="auto-btn" type="button" class="active">Auto: 3s</button>
+        <button id="refresh-btn" type="button">Refresh</button>
+        <a id="transcript-link" class="btn-link" href="#" target="_blank" rel="noopener" style="display:none;">Transcript ↗</a>
+      </div>
+    </header>
+
+    <section class="kpi-grid">
+      <div class="card">
+        <div class="kpi-label">Best Elo</div>
+        <div id="kpi-best-elo" class="kpi-value">—</div>
+        <div id="kpi-best-sub" class="kpi-sub">no evaluated runs</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Wall Clock</div>
+        <div id="kpi-wall" class="kpi-value">—</div>
+        <div id="kpi-wall-sub" class="kpi-sub">session timer</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Runs</div>
+        <div id="kpi-runs" class="kpi-value">0</div>
+        <div id="kpi-runs-sub" class="kpi-sub">0 evaluated</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Pi Activity</div>
+        <div id="kpi-activity" class="kpi-value" style="font-size:15px;line-height:1.85;">—</div>
+        <div id="kpi-activity-sub" class="kpi-sub">0 rounds · 0 tool calls</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Tokens &amp; Cost</div>
+        <div id="kpi-cost" class="kpi-value">—</div>
+        <div id="kpi-cost-sub" class="kpi-sub">0 tokens</div>
+      </div>
+    </section>
+
+    <section class="card chart-card">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">Wall-Clock Time vs. Elo</h2>
+          <div id="chart-sub" class="card-meta">Calibrated 9-rung ladder anchors shown as dashed lines</div>
+        </div>
+        <div class="legend">
+          <span class="legend-item"><span class="swatch-line" style="background:var(--best);"></span>Best Frontier</span>
+          <span class="legend-item"><span class="swatch" style="background:var(--best);"></span>New Best</span>
+          <span class="legend-item"><span class="swatch" style="background:var(--accent);"></span>Run ± 95% CI</span>
+        </div>
+      </div>
+      <div class="chart-wrap" id="chart-wrap">
+        <svg id="elo-chart" class="main-chart" viewBox="0 0 880 350" role="img" aria-label="Wall-clock time vs Elo chart"></svg>
+        <div id="chart-tooltip" class="tooltip"></div>
+      </div>
+    </section>
+
+    <section class="main-grid">
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">Runs</h2>
+          <span id="table-meta" class="card-meta">click a row to inspect training curve</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Run</th>
+                <th>Wall</th>
+                <th>Status</th>
+                <th>Elo (95% CI)</th>
+                <th>Rand WR</th>
+                <th>Params</th>
+              </tr>
+            </thead>
+            <tbody id="runs-tbody">
+              <tr><td colspan="6" class="empty-msg">Waiting for data…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">Run Inspector</h2>
+          <span id="inspector-id" class="card-meta">select a run</span>
+        </div>
+        <div id="inspector-body">
+          <div class="empty-msg">Select a run point or table row to view training curves and ladder breakdown.</div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    (function () {
+      const state = {
+        selectedSession: null,
+        selectedRun: null,
+        autoRefresh: true,
+        stateData: null,
+        metricsCache: new Map(),
+        fetchSeq: 0,
+        metricsSeq: 0,
+        timer: null,
+      };
+
+      const el = (id) => document.getElementById(id);
+
+      function esc(str) {
+        return String(str ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function fmtDur(seconds) {
+        if (seconds == null || !Number.isFinite(seconds)) return "—";
+        const s = Math.max(0, Math.round(seconds));
+        const h = Math.floor(s / 3600);
+        const m = Math.floor((s % 3600) / 60);
+        const rem = s % 60;
+        if (h > 0) return `${h}h ${String(m).padStart(2, "0")}m`;
+        return `${m}m ${String(rem).padStart(2, "0")}s`;
+      }
+
+      function fmtTokens(n) {
+        if (!n || !Number.isFinite(n)) return "0";
+        if (n >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
+        if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
+        return String(n);
+      }
+
+      function fmtNum(v, digits = 1) {
+        return typeof v === "number" && Number.isFinite(v) ? v.toFixed(digits) : "—";
+      }
+
+      function renderHeader(data) {
+        const sess = data.session;
+        const sessions = data.sessions || [];
+        const sel = el("session-select");
+
+        const prevOpts = Array.from(sel.options).map((o) => o.value).join("|");
+        const nextOpts = sessions.map((s) => s.session_name).join("|");
+        if (prevOpts !== nextOpts) {
+          sel.innerHTML = "";
+          if (sessions.length === 0) {
+            const opt = document.createElement("option");
+            opt.value = "";
+            opt.textContent = "No sessions found";
+            sel.appendChild(opt);
+          } else {
+            for (const s of sessions) {
+              const opt = document.createElement("option");
+              opt.value = s.session_name;
+              const bestTxt = s.best_elo != null ? ` · ${s.best_elo.toFixed(0)} Elo` : "";
+              opt.textContent = `${s.session_name} [${s.status}]${bestTxt}`;
+              sel.appendChild(opt);
+            }
+          }
+        }
+        if (data.active_session && sel.value !== data.active_session) {
+          sel.value = data.active_session;
+        }
+
+        const pill = el("status-pill");
+        const pillText = el("status-text");
+        pill.className = "pill";
+        if (!sess) {
+          pillText.textContent = "EMPTY";
+          el("model-meta").textContent = "Run `make train` or `make autoresearch` to generate data";
+          el("transcript-link").style.display = "none";
+          return;
+        }
+
+        if (sess.status === "live") {
+          pill.classList.add("live");
+          pillText.textContent = "LIVE";
+        } else if (sess.status === "done") {
+          pill.classList.add("done");
+          pillText.textContent = "DONE";
+        } else {
+          pill.classList.add("stopped");
+          pillText.textContent = sess.status.toUpperCase();
+        }
+
+        const parts = [sess.model || "unknown"];
+        if (sess.thinking) parts.push(`thinking:${sess.thinking}`);
+        if (sess.audit_passed === true) parts.push("audit:PASS");
+        if (sess.audit_passed === false) parts.push("audit:FAIL");
+        el("model-meta").textContent = parts.join(" · ");
+
+        const trLink = el("transcript-link");
+        if (sess.has_transcript && sess.transcript_url) {
+          trLink.href = sess.transcript_url;
+          trLink.style.display = "inline-flex";
+        } else {
+          trLink.style.display = "none";
+        }
+      }
+
+      function renderKpis(data) {
+        const sess = data.session;
+        if (!sess) {
+          el("kpi-best-elo").textContent = "—";
+          el("kpi-best-sub").textContent = "no evaluated runs";
+          el("kpi-wall").textContent = "—";
+          el("kpi-wall-sub").textContent = "waiting for session";
+          el("kpi-runs").textContent = "0";
+          el("kpi-runs-sub").textContent = "0 evaluated";
+          el("kpi-activity").textContent = "—";
+          el("kpi-activity-sub").textContent = "0 rounds · 0 tool calls";
+          el("kpi-cost").textContent = "—";
+          el("kpi-cost-sub").textContent = "0 tokens";
+          return;
+        }
+
+        const runs = sess.runs || [];
+        let bestRun = null;
+        for (const r of runs) {
+          if (r.eval && typeof r.eval.elo === "number") {
+            if (!bestRun || r.eval.elo > bestRun.eval.elo) bestRun = r;
+          }
+        }
+
+        if (bestRun) {
+          el("kpi-best-elo").textContent = bestRun.eval.elo.toFixed(1);
+          const ci = bestRun.eval.elo_ci95;
+          const ciTxt = Array.isArray(ci) ? `[${ci[0].toFixed(0)}, ${ci[1].toFixed(0)}]` : "";
+          const ind = sess.independent_eval && typeof sess.independent_eval.elo === "number"
+            ? ` · verified ${sess.independent_eval.elo.toFixed(1)}`
+            : "";
+          el("kpi-best-sub").textContent = `${bestRun.tag} ${ciTxt}${ind}`;
+        } else {
+          el("kpi-best-elo").textContent = "—";
+          el("kpi-best-sub").textContent = "no evaluated runs yet";
+        }
+
+        el("kpi-wall").textContent = fmtDur(sess.elapsed_s);
+        el("kpi-wall-sub").textContent = sess.outer_seconds_cap
+          ? `cap ${fmtDur(sess.outer_seconds_cap)}`
+          : (sess.kind === "local" ? "standalone runs/" : "elapsed");
+
+        const trainingCount = runs.filter((r) => r.status === "training").length;
+        el("kpi-runs").textContent = String(sess.runs_count ?? runs.length);
+        el("kpi-runs-sub").textContent = trainingCount > 0
+          ? `${sess.evaluated_count} evaluated · ${trainingCount} training`
+          : `${sess.evaluated_count} evaluated`;
+
+        el("kpi-activity").textContent = sess.current_activity || "—";
+        const guardTxt = sess.guard_blocks > 0 ? ` · ${sess.guard_blocks} guard block` : "";
+        el("kpi-activity-sub").textContent =
+          `${sess.rounds || 0} rounds · ${sess.total_tool_calls || 0} tools${guardTxt}`;
+
+        const cost = Number(sess.cost_usd || 0);
+        const totalTok = (sess.tokens && sess.tokens.totalTokens) || 0;
+        el("kpi-cost").textContent = sess.kind === "local" ? "local" : `$${cost.toFixed(3)}`;
+        el("kpi-cost-sub").textContent = sess.kind === "local"
+          ? "no Pi usage"
+          : `${fmtTokens(totalTok)} tokens`;
+      }
+
+      function renderChart(data) {
+        const svg = el("elo-chart");
+        const sess = data.session;
+        const ladder = data.ladder || { ratings: {}, gauntlet: [] };
+        const runs = (sess && sess.runs) || [];
+        const evaluated = runs.filter((r) => r.eval && typeof r.eval.elo === "number");
+
+        const W = 880, H = 350;
+        const pad = { left: 56, right: 112, top: 20, bottom: 42 };
+        const pw = W - pad.left - pad.right;
+        const ph = H - pad.top - pad.bottom;
+
+        // Determine X range in minutes.
+        const maxWall = runs.reduce((acc, r) => Math.max(acc, Number(r.wall_min || 0)), 0);
+        const capMin = sess && sess.outer_seconds_cap ? sess.outer_seconds_cap / 60.0 : 0;
+        let xMax = Math.max(5, maxWall * 1.15);
+        if (capMin > 0 && capMin <= Math.max(15, maxWall * 2.5)) {
+          xMax = Math.max(xMax, capMin);
+        }
+
+        // Determine Y range using evaluated Elos + relevant ladder rungs.
+        let dataMin = 0;
+        let dataMax = 450;
+        for (const r of evaluated) {
+          const e = r.eval.elo;
+          const ci = r.eval.elo_ci95;
+          const lo = Array.isArray(ci) ? ci[0] : e - 50;
+          const hi = Array.isArray(ci) ? ci[1] : e + 50;
+          dataMin = Math.min(dataMin, lo);
+          dataMax = Math.max(dataMax, hi);
+        }
+        const ratings = ladder.ratings || {};
+        const rungs = Object.entries(ratings)
+          .map(([name, elo]) => ({ name, elo: Number(elo) }))
+          .filter((x) => Number.isFinite(x.elo))
+          .sort((a, b) => a.elo - b.elo);
+
+        const yTopTarget = Math.max(dataMax + 120, 450);
+        const visibleRungs = rungs.filter((r) => r.elo <= yTopTarget + 180 && r.elo >= dataMin - 80);
+        for (const vr of visibleRungs) {
+          dataMax = Math.max(dataMax, vr.elo + 40);
+          dataMin = Math.min(dataMin, vr.elo - 40);
+        }
+        const yMin = Math.floor(Math.min(-50, dataMin - 30) / 50) * 50;
+        const yMax = Math.ceil(Math.max(yTopTarget, dataMax) / 100) * 100;
+
+        const xScale = (m) => pad.left + (Math.max(0, m) / xMax) * pw;
+        const yScale = (e) => pad.top + ph - ((e - yMin) / Math.max(1, yMax - yMin)) * ph;
+
+        let out = "";
+
+        // Y grid & axis ticks.
+        const ySpan = yMax - yMin;
+        const yStep = ySpan <= 800 ? 100 : (ySpan <= 1600 ? 200 : 400);
+        const firstTick = Math.ceil(yMin / yStep) * yStep;
+        for (let yv = firstTick; yv <= yMax; yv += yStep) {
+          const yy = yScale(yv).toFixed(1);
+          out += `<line x1="${pad.left}" y1="${yy}" x2="${W - pad.right}" y2="${yy}" stroke="#efefea" stroke-width="1"/>`;
+          out += `<text x="${pad.left - 8}" y="${Number(yy) + 4}" text-anchor="end" fill="#6b6a64" font-family="var(--mono)" font-size="11">${yv}</text>`;
+        }
+
+        // X grid & ticks.
+        const xTicks = 5;
+        for (let i = 0; i <= xTicks; i++) {
+          const xv = (xMax * i) / xTicks;
+          const xx = xScale(xv).toFixed(1);
+          out += `<line x1="${xx}" y1="${pad.top}" x2="${xx}" y2="${pad.top + ph}" stroke="#f3f3ee" stroke-width="1"/>`;
+          const lbl = xMax >= 20 ? xv.toFixed(0) : xv.toFixed(1);
+          out += `<text x="${xx}" y="${pad.top + ph + 18}" text-anchor="middle" fill="#6b6a64" font-family="var(--mono)" font-size="11">${lbl}m</text>`;
+        }
+
+        // Axis labels.
+        out += `<text x="${pad.left + pw / 2}" y="${H - 4}" text-anchor="middle" fill="#6b6a64" font-size="11" font-family="var(--mono)">WALL CLOCK (MINUTES)</text>`;
+
+        // Chart frame baseline.
+        out += `<line x1="${pad.left}" y1="${pad.top}" x2="${pad.left}" y2="${pad.top + ph}" stroke="#d4d4cc" stroke-width="1"/>`;
+        out += `<line x1="${pad.left}" y1="${pad.top + ph}" x2="${W - pad.right}" y2="${pad.top + ph}" stroke="#d4d4cc" stroke-width="1"/>`;
+
+        // Dashed ladder reference lines.
+        let lastLabelY = -999;
+        for (const r of visibleRungs) {
+          const yy = yScale(r.elo);
+          out += `<line x1="${pad.left}" y1="${yy.toFixed(1)}" x2="${W - pad.right}" y2="${yy.toFixed(1)}" stroke="#c8c7be" stroke-dasharray="4 4" stroke-width="1"/>`;
+          let labelY = yy + 3.5;
+          if (Math.abs(labelY - lastLabelY) < 12) {
+            labelY = lastLabelY - 12;
+          }
+          lastLabelY = labelY;
+          out += `<text x="${W - pad.right + 6}" y="${labelY.toFixed(1)}" fill="#6b6a64" font-family="var(--mono)" font-size="10.5">${esc(r.name)} (${Math.round(r.elo)})</text>`;
+        }
+
+        // Frontier step line (best_elo_so_far).
+        if (evaluated.length > 0) {
+          let pathD = "";
+          let curBest = null;
+          let prevX = null;
+          let prevY = null;
+          for (const r of evaluated) {
+            const x = xScale(r.wall_min);
+            const bestVal = r.best_elo_so_far != null ? r.best_elo_so_far : r.eval.elo;
+            const y = yScale(bestVal);
+            if (prevX == null) {
+              pathD += `M ${x.toFixed(1)} ${y.toFixed(1)}`;
+            } else {
+              pathD += ` L ${x.toFixed(1)} ${prevY.toFixed(1)} L ${x.toFixed(1)} ${y.toFixed(1)}`;
+            }
+            prevX = x;
+            prevY = y;
+            curBest = bestVal;
+          }
+          // Extend step horizontally to last wall time if active/newer non-eval run exists.
+          if (maxWall > evaluated[evaluated.length - 1].wall_min && curBest != null) {
+            pathD += ` L ${xScale(maxWall).toFixed(1)} ${prevY.toFixed(1)}`;
+          }
+          out += `<path d="${pathD}" fill="none" stroke="#0f766e" stroke-width="2" stroke-linejoin="round"/>`;
+        }
+
+        // CI whiskers and run circles.
+        for (const r of evaluated) {
+          const cx = xScale(r.wall_min);
+          const cy = yScale(r.eval.elo);
+          const ci = r.eval.elo_ci95;
+          if (Array.isArray(ci) && ci.length === 2) {
+            const yLo = yScale(ci[0]);
+            const yHi = yScale(ci[1]);
+            out += `<line x1="${cx.toFixed(1)}" y1="${yHi.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${yLo.toFixed(1)}" stroke="${r.is_best ? "#0f766e" : "#93c5fd"}" stroke-width="1.5"/>`;
+          }
+          const isSel = state.selectedRun === r.run_id;
+          const fill = r.is_best ? "#0f766e" : "#2563eb";
+          const radius = r.is_best ? 6 : 4.5;
+          if (isSel) {
+            out += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${radius + 4}" fill="none" stroke="#151513" stroke-width="1.5"/>`;
+          }
+          out += `<circle class="run-pt" data-run="${esc(r.run_id)}" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${radius}" fill="${fill}" stroke="#ffffff" stroke-width="1.5" style="cursor:pointer;"/>`;
+        }
+
+        // Marker for currently training (unevaluated) run on x-axis.
+        for (const r of runs) {
+          if (r.eval == null && r.status === "training") {
+            const cx = xScale(r.wall_min);
+            const cy = pad.top + ph - 8;
+            out += `<circle class="run-pt" data-run="${esc(r.run_id)}" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4.5" fill="#15803d" stroke="#ffffff" stroke-width="1.5" style="cursor:pointer;"/>`;
+          }
+        }
+
+        if (runs.length === 0) {
+          out += `<text x="${pad.left + pw / 2}" y="${pad.top + ph / 2}" text-anchor="middle" fill="#6b6a64" font-size="13">No runs recorded yet in this session.</text>`;
+        }
+
+        svg.innerHTML = out;
+        el("chart-sub").textContent = evaluated.length
+          ? `${evaluated.length} evaluated run(s) plotted · frontier ratchet in teal`
+          : "Waiting for first evaluated run (`eval.py`)";
+
+        const tip = el("chart-tooltip");
+        const wrap = el("chart-wrap");
+        const byId = new Map(runs.map((r) => [r.run_id, r]));
+
+        svg.querySelectorAll(".run-pt").forEach((node) => {
+          node.addEventListener("mouseenter", (ev) => {
+            const rid = node.getAttribute("data-run");
+            const r = byId.get(rid);
+            if (!r) return;
+            const eloLine = r.eval && typeof r.eval.elo === "number"
+              ? `Elo: ${r.eval.elo.toFixed(1)} (${Array.isArray(r.eval.elo_ci95) ? `${r.eval.elo_ci95[0].toFixed(0)}..${r.eval.elo_ci95[1].toFixed(0)}` : ""})`
+              : `Status: ${r.status}`;
+            const wr = r.latest_metric && typeof r.latest_metric.rand_winrate_cum === "number"
+              ? `Rand WR: ${(r.latest_metric.rand_winrate_cum * 100).toFixed(1)}%`
+              : "";
+            tip.innerHTML = `
+              <div><strong>${esc(r.tag)}</strong>${r.is_best ? " ★ BEST" : ""}</div>
+              <div>${esc(r.run_id)}</div>
+              <div>Wall: ${r.wall_min.toFixed(2)}m</div>
+              <div>${esc(eloLine)}</div>
+              ${wr ? `<div>${esc(wr)}</div>` : ""}
+            `;
+            tip.style.display = "block";
+            const rect = wrap.getBoundingClientRect();
+            const ptRect = node.getBoundingClientRect();
+            const left = Math.min(rect.width - 210, Math.max(8, ptRect.left - rect.left + 12));
+            const top = Math.max(8, ptRect.top - rect.top - 10);
+            tip.style.left = `${left}px`;
+            tip.style.top = `${top}px`;
+          });
+          node.addEventListener("mouseleave", () => {
+            tip.style.display = "none";
+          });
+          node.addEventListener("click", () => {
+            const rid = node.getAttribute("data-run");
+            if (rid) selectRun(rid);
+          });
+        });
+      }
+
+      function renderRunsTable(data) {
+        const tbody = el("runs-tbody");
+        const sess = data.session;
+        const runs = (sess && sess.runs) || [];
+        if (runs.length === 0) {
+          tbody.innerHTML = `<tr><td colspan="6" class="empty-msg">No runs yet.</td></tr>`;
+          return;
+        }
+
+        // Show newest first in the table for scanning, while chart goes left-to-right chronologically.
+        const rows = [...runs].reverse();
+        tbody.innerHTML = rows.map((r) => {
+          const ev = r.eval;
+          const lm = r.latest_metric;
+          const isSel = state.selectedRun === r.run_id;
+          let statusBadge = `<span class="badge">${esc(r.status)}</span>`;
+          if (r.is_best) statusBadge = `<span class="badge best">NEW BEST</span>`;
+          else if (r.status === "evaluated") statusBadge = `<span class="badge eval">eval</span>`;
+          else if (r.status === "training") statusBadge = `<span class="badge train">training</span>`;
+
+          let eloTxt = "—";
+          if (ev && typeof ev.elo === "number") {
+            const ci = Array.isArray(ev.elo_ci95)
+              ? ` <span style="color:var(--muted)">[${ev.elo_ci95[0].toFixed(0)}, ${ev.elo_ci95[1].toFixed(0)}]</span>`
+              : "";
+            eloTxt = `<strong>${ev.elo.toFixed(1)}</strong>${ci}`;
+          }
+
+          const wrTxt = lm && typeof lm.rand_winrate_cum === "number"
+            ? `${(lm.rand_winrate_cum * 100).toFixed(1)}%`
+            : "—";
+          const paramsTxt = ev && ev.param_count ? fmtTokens(ev.param_count) : "—";
+
+          return `
+            <tr data-run="${esc(r.run_id)}" class="${isSel ? "selected" : ""}">
+              <td class="tag-cell">${esc(r.tag)}<span class="sub-id">${esc(r.run_id)}</span></td>
+              <td>${r.wall_min.toFixed(1)}m</td>
+              <td>${statusBadge}</td>
+              <td>${eloTxt}</td>
+              <td>${wrTxt}</td>
+              <td>${paramsTxt}</td>
+            </tr>
+          `;
+        }).join("");
+
+        tbody.querySelectorAll("tr[data-run]").forEach((tr) => {
+          tr.addEventListener("click", () => {
+            const rid = tr.getAttribute("data-run");
+            if (rid) selectRun(rid);
+          });
+        });
+      }
+
+      function renderSparklineSvg(points, key, color, formatVal) {
+        const vals = points
+          .map((p) => ({ x: Number(p.wall_s), y: Number(p[key]) }))
+          .filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
+        if (vals.length === 0) {
+          return `<div class="card-meta">No points</div>`;
+        }
+        const W = 320, H = 58;
+        const padX = 4, padY = 6;
+        const xMin = vals[0].x;
+        const xMax = Math.max(vals[vals.length - 1].x, xMin + 1);
+        let yMin = Math.min(...vals.map((v) => v.y));
+        let yMax = Math.max(...vals.map((v) => v.y));
+        if (yMax - yMin < 1e-6) {
+          yMin -= 0.5;
+          yMax += 0.5;
+        }
+        const sx = (x) => padX + ((x - xMin) / (xMax - xMin)) * (W - 2 * padX);
+        const sy = (y) => padY + (H - 2 * padY) - ((y - yMin) / (yMax - yMin)) * (H - 2 * padY);
+
+        const poly = vals.map((v) => `${sx(v.x).toFixed(1)},${sy(v.y).toFixed(1)}`).join(" ");
+        const last = vals[vals.length - 1];
+        return `
+          <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:58px;display:block;">
+            <polyline fill="none" stroke="${color}" stroke-width="1.75" points="${poly}" stroke-linejoin="round"/>
+            <circle cx="${sx(last.x).toFixed(1)}" cy="${sy(last.y).toFixed(1)}" r="2.8" fill="${color}"/>
+          </svg>
+        `;
+      }
+
+      function renderInspector(runObj, metricsData) {
+        const body = el("inspector-body");
+        if (!runObj) {
+          el("inspector-id").textContent = "select a run";
+          body.innerHTML = `<div class="empty-msg">No run selected.</div>`;
+          return;
+        }
+        el("inspector-id").textContent = runObj.run_id;
+
+        const cfg = (metricsData && metricsData.config) || runObj.config || {};
+        const ev = (metricsData && metricsData.eval) || runObj.eval;
+        const points = (metricsData && metricsData.points) || [];
+
+        const cfgPairs = Object.entries(cfg)
+          .filter(([k]) => k !== "tag")
+          .map(([k, v]) => `${k}=${v}`)
+          .join(" · ");
+
+        let rungsHtml = "";
+        if (ev && ev.results) {
+          const entries = Object.entries(ev.results);
+          rungsHtml = `
+            <div class="rungs-grid">
+              ${entries.map(([opp, info]) => {
+                const sc = typeof info.score === "number" ? `${info.score.toFixed(1)}%` : "—";
+                return `<div class="rung-chip"><span class="rung-name">${esc(opp)}</span><strong>${sc}</strong> (${info.games || 0}g)</div>`;
+              }).join("")}
+            </div>
+          `;
+        }
+
+        let sparksHtml = "";
+        if (points.length > 0) {
+          const last = points[points.length - 1];
+          const wrPct = typeof last.rand_winrate_cum === "number" ? `${(last.rand_winrate_cum * 100).toFixed(1)}%` : "—";
+          sparksHtml = `
+            <div class="spark-stack">
+              <div class="spark-box">
+                <div class="spark-head"><span>rand_winrate_cum (${last.wall_s?.toFixed?.(0) || 0}s)</span><span class="spark-val">${wrPct}</span></div>
+                ${renderSparklineSvg(points, "rand_winrate_cum", "#0f766e")}
+              </div>
+              <div class="spark-box">
+                <div class="spark-head"><span>entropy (step ${last.step})</span><span class="spark-val">${fmtNum(last.entropy, 3)}</span></div>
+                ${renderSparklineSvg(points, "entropy", "#2563eb")}
+              </div>
+              <div class="spark-box">
+                <div class="spark-head"><span>value_loss</span><span class="spark-val">${fmtNum(last.value_loss, 4)}</span></div>
+                ${renderSparklineSvg(points, "value_loss", "#b45309")}
+              </div>
+            </div>
+          `;
+        } else {
+          sparksHtml = `<div class="empty-msg" style="padding:16px 8px;">No training metrics points recorded yet.</div>`;
+        }
+
+        body.innerHTML = `
+          ${cfgPairs ? `<div class="cfg-line">${esc(cfgPairs)}</div>` : ""}
+          ${rungsHtml}
+          ${sparksHtml}
+        `;
+      }
+
+      async function loadMetrics(sessionName, runId, forceReload) {
+        if (!sessionName || !runId) {
+          renderInspector(null, null);
+          return;
+        }
+        const key = `${sessionName}/${runId}`;
+        const runObj = (state.stateData?.session?.runs || []).find((r) => r.run_id === runId) || null;
+        if (!forceReload && state.metricsCache.has(key) && runObj && runObj.status !== "training") {
+          renderInspector(runObj, state.metricsCache.get(key));
+          return;
+        }
+        const seq = ++state.metricsSeq;
+        try {
+          const res = await fetch(
+            `/api/metrics?session=${encodeURIComponent(sessionName)}&run=${encodeURIComponent(runId)}`,
+            { cache: "no-store" }
+          );
+          if (!res.ok) return;
+          const mdata = await res.json();
+          if (seq !== state.metricsSeq) return;
+          state.metricsCache.set(key, mdata);
+          const latestRunObj = (state.stateData?.session?.runs || []).find((r) => r.run_id === runId) || runObj;
+          renderInspector(latestRunObj, mdata);
+        } catch (_err) {
+          // Ignore transient network errors during live polling.
+        }
+      }
+
+      function selectRun(runId) {
+        state.selectedRun = runId;
+        if (state.stateData) {
+          renderChart(state.stateData);
+          renderRunsTable(state.stateData);
+          loadMetrics(state.stateData.active_session, runId, false);
+        }
+      }
+
+      async function refreshState(forceMetrics) {
+        const seq = ++state.fetchSeq;
+        const q = state.selectedSession ? `?session=${encodeURIComponent(state.selectedSession)}` : "";
+        try {
+          const res = await fetch(`/api/state${q}`, { cache: "no-store" });
+          if (!res.ok) return;
+          const data = await res.json();
+          if (seq !== state.fetchSeq) return;
+
+          state.stateData = data;
+          if (!state.selectedSession || state.selectedSession !== data.active_session) {
+            state.selectedSession = data.active_session;
+          }
+
+          const runs = (data.session && data.session.runs) || [];
+          const hasSelected = runs.some((r) => r.run_id === state.selectedRun);
+          if (!hasSelected) {
+            state.selectedRun = runs.length ? runs[runs.length - 1].run_id : null;
+          }
+
+          renderHeader(data);
+          renderKpis(data);
+          renderChart(data);
+          renderRunsTable(data);
+
+          if (state.selectedRun) {
+            const selObj = runs.find((r) => r.run_id === state.selectedRun);
+            const shouldForce = Boolean(forceMetrics) || (selObj && selObj.status === "training");
+            loadMetrics(data.active_session, state.selectedRun, shouldForce);
+          } else {
+            renderInspector(null, null);
+          }
+        } catch (_err) {
+          el("status-pill").className = "pill stopped";
+          el("status-text").textContent = "DISCONNECTED";
+        }
+      }
+
+      function syncTimer() {
+        if (state.timer) {
+          clearInterval(state.timer);
+          state.timer = null;
+        }
+        if (state.autoRefresh) {
+          state.timer = setInterval(() => refreshState(false), 3000);
+        }
+      }
+
+      el("session-select").addEventListener("change", (ev) => {
+        state.selectedSession = ev.target.value || null;
+        state.selectedRun = null;
+        refreshState(true);
+      });
+
+      el("refresh-btn").addEventListener("click", () => refreshState(true));
+
+      el("auto-btn").addEventListener("click", () => {
+        state.autoRefresh = !state.autoRefresh;
+        const btn = el("auto-btn");
+        btn.classList.toggle("active", state.autoRefresh);
+        btn.textContent = state.autoRefresh ? "Auto: 3s" : "Auto: Off";
+        syncTimer();
+      });
+
+      refreshState(true);
+      syncTimer();
+    })();
+  </script>
+</body>
+</html>

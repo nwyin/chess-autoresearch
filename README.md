@@ -12,6 +12,7 @@ make train        # runs starter PPO training (<= 900s cap) -> runs/<timestamp>_
 make eval         # evaluates across calibrated 9-rung Elo ladder -> elo +/- 95% CI
 make calibrate    # recalibrates engine/ladder.json against Stockfish UCI_Elo anchors
 make autoresearch MODEL=openai-codex/gpt-6.2-sol OUTER_SECONDS=7200
+make dashboard    # starts live HTTP dashboard on http://127.0.0.1:8765
 ```
 
 ## Layout
@@ -21,4 +22,5 @@ make autoresearch MODEL=openai-codex/gpt-6.2-sol OUTER_SECONDS=7200
 - `eval.py` — deterministic color-paired evaluator (`100` games per rung across the calibrated ladder by default), computes anchored `elo` + 95% CI and writes `eval.json`.
 - `instructions.md` — minimal task prompt (rules, shapes, 2h outer / <=15m inner / self-play-only constraints, `elo` objective).
 - `.pi/guard.ts`, `scripts/run_autoresearch.py` — Pi harness runner in an isolated git worktree with write guard (`model.py`, `train.py`, `config.json` only), native JSONL session + HTML transcript export, post-run audit, and independent frozen re-evaluation.
+- `scripts/dashboard.py`, `web/dashboard.html` — zero-dependency live HTTP dashboard (`make dashboard`) plotting wall-clock time vs. Elo, frontier ratchet, ladder anchors, Pi session telemetry, and training curves.
 - `scripts/backup_trace.py` — harness-agnostic raw trace & git-bundle archiver into `traces/` (plus optional mirror via `CHESS_AR_BACKUP_DIR`).

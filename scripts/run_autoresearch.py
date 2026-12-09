@@ -360,6 +360,19 @@ def main() -> None:
     shutil.copy2(lib, worktree / "engine" / lib.name)
 
     session_uuid = str(uuid.uuid4())
+    session_meta = {
+        "session_name": trace_dir.name,
+        "session_uuid": session_uuid,
+        "started_at_utc": datetime.now(timezone.utc).isoformat(),
+        "started_at_epoch": time.time(),
+        "base_sha": base_sha,
+        "model": args.model,
+        "thinking": args.thinking,
+        "outer_seconds_cap": float(args.outer_seconds),
+        "guard_enabled": not args.no_guard,
+        "pid": os.getpid(),
+    }
+    (trace_dir / "session_meta.json").write_text(json.dumps(session_meta, indent=2) + "\n")
     guard_path = REPO_ROOT / ".pi" / "guard.ts"
     base_cmd = [
         "pi",

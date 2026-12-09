@@ -1,8 +1,9 @@
 MODEL ?= openai-codex/gpt-6.2-sol
 THINKING ?= high
 OUTER_SECONDS ?= 7200
+DASHBOARD_PORT ?= 8765
 
-.PHONY: build calibrate verify train eval autoresearch
+.PHONY: build calibrate verify train eval autoresearch dashboard
 
 build:
 	uv run python engine/build.py
@@ -21,3 +22,6 @@ eval: build
 
 autoresearch: build
 	uv run python scripts/run_autoresearch.py --model $(MODEL) --thinking $(THINKING) --outer-seconds $(OUTER_SECONDS)
+
+dashboard: build
+	uv run python scripts/dashboard.py --port $(DASHBOARD_PORT)
