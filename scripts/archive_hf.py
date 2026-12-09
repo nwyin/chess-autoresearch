@@ -1,4 +1,4 @@
-"""Archive chess-autoresearch Pi trajectories privately to a Hugging Face Dataset."""
+"""Archive chess-autoresearch trajectories privately to a Hugging Face Dataset."""
 
 from __future__ import annotations
 
@@ -57,7 +57,10 @@ def _pack_raw_events_tar_zst(raw_dir: Path, out_path: Path) -> bool:
     if not raw_dir.is_dir():
         return False
     event_files = sorted(
-        list(raw_dir.glob("pi_events_round_*.jsonl")) + list(raw_dir.glob("pi_stderr_round_*.log"))
+        path
+        for pattern in ("events_round_*.jsonl", "stderr_round_*.log", "pi_events_round_*.jsonl", "pi_stderr_round_*.log")
+        for path in raw_dir.glob(pattern)
+        if path.is_file()
     )
     if not event_files:
         return False
@@ -85,6 +88,7 @@ def _build_session_and_run_rows(
 
     name = trace_dir.name
     model = str(meta.get("model") or summary.get("model") or "unknown")
+    harness = meta.get("harness") or summary.get("harness") or "pi"
     thinking = meta.get("thinking") or summary.get("thinking")
     base_sha = meta.get("base_sha") or summary.get("base_sha")
     started_at_utc = meta.get("started_at_utc") or summary.get("timestamp_utc")
@@ -101,9 +105,9 @@ def _build_session_and_run_rows(
         summary.get("independent_eval") if isinstance(summary.get("independent_eval"), dict) else {}
     )
 
-    elo_ci = ind_summary.get("elo_ci95")
-    if not isinstance(elo_ci, list) or len(elo_ci) != 2:
-        elo_ci = best_run.get("elo_ci95")
+    verified = (audit.get("passed") is True and "error" not in ind_summary
+                and isinstance(ind_summary.get("elo"), (int, float)))
+    elo_ci = ind_summary.get("elo_ci95") if verified else None
 
     med_ms_per_move: float | None = None
     if isinstance(ind_file, dict) and isinstance(ind_file.get("results"), dict):
@@ -141,6 +145,7 @@ def _build_session_and_run_rows(
                 "session_name": name,
                 "setup_tag": setup_tag,
                 "model": model,
+                "harness": harness,
                 "run_id": r["run_id"],
                 "tag": r["tag"],
                 "wall_min": r.get("wall_min"),
@@ -161,13 +166,11 @@ def _build_session_and_run_rows(
             }
         )
 
-    verified_elo = (
-        ind_summary.get("elo") if ind_summary.get("elo") is not None else best_run.get("elo")
-    )
     session_row = {
         "session_name": name,
         "setup_tag": setup_tag,
         "model": model,
+        "harness": harness,
         "thinking": thinking,
         "base_sha": base_sha,
         "started_at_utc": started_at_utc,
@@ -181,8 +184,8 @@ def _build_session_and_run_rows(
         "evaluated_runs": evaluated_runs,
         "best_run_id": best_run.get("run_id"),
         "best_run_elo": best_run.get("elo"),
-        "verified_elo": verified_elo,
-        "elo_se": ind_summary.get("elo_se") or best_run.get("elo_se"),
+        "verified_elo": ind_summary["elo"] if verified else None,
+        "elo_se": ind_summary.get("elo_se") if verified else None,
         "elo_ci95_lo": elo_ci[0] if isinstance(elo_ci, list) and len(elo_ci) == 2 else None,
         "elo_ci95_hi": elo_ci[1] if isinstance(elo_ci, list) and len(elo_ci) == 2 else None,
         "headline_score": ind_summary.get("headline_score") or best_run.get("headline_score"),
@@ -285,7 +288,7 @@ def _build_readme(repo: str, sessions: list[dict]) -> str:
         sessions,
         key=lambda r: (
             r.get("verified_elo") is not None,
-            float(r.get("verified_elo") or -9999.0),
+            float(r["verified_elo"]) if r.get("verified_elo") is not None else -float("inf"),
         ),
         reverse=True,
     )
@@ -307,7 +310,7 @@ def _build_readme(repo: str, sessions: list[dict]) -> str:
         "",
         f"# {repo}",
         "",
-        "Archived 8x8 chess RL autonomous research trajectories driven by **Pi** (`@earendil-works/pi-coding-agent`).",
+        "Archived 8x8 chess RL autonomous research trajectories across supported agent harnesses.",
         "",
         "## Sessions Scoreboard",
         "",
@@ -333,12 +336,12 @@ def _build_readme(repo: str, sessions: list[dict]) -> str:
             "",
             "## Layout",
             "",
-            "- `sessions.jsonl` — one summary row per Pi session (default Dataset Viewer config).",
+            "- `sessions.jsonl` — one summary row per session (default Dataset Viewer config).",
             "- `runs.jsonl` — one row per training/eval run across sessions (`games_raw` stripped).",
             "- `sweeps/` — multi-model sweep manifests (`sweep_*.json`).",
             "- `sessions/<session_name>/` — browsable session artifacts:",
             "  - `summary.json`, `session_meta.json`, `manifest.json`, `independent_eval.json`",
-            "  - `transcript.html` (exported Pi HTML trajectory)",
+            "  - `transcript.html` (exported HTML trajectory)",
             "  - `pi_sessions/*.jsonl` (canonical Pi session logs)",
             "  - `raw/git_diff.patch`, `raw/git_log.txt`, `raw/git_status.txt`",
             "  - `repo.bundle` (full git bundle; verify via `git bundle verify repo.bundle`)",
@@ -362,7 +365,7 @@ def _human_mb(n_bytes: int) -> str:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Archive Pi chess-autoresearch traces to Hugging Face")
+    parser = argparse.ArgumentParser(description="Archive chess-autoresearch traces to Hugging Face")
     parser.add_argument("--repo", default=DEFAULT_REPO, help=f"HF dataset repo id (default: {DEFAULT_REPO})")
     parser.add_argument("--sessions", nargs="*", help="Specific trace dir names under traces/ (default: all completed)")
     parser.add_argument("--setup-tag", default=DEFAULT_SETUP_TAG, help=f"Experiment setup label (default: {DEFAULT_SETUP_TAG})")

@@ -1,4 +1,4 @@
-"""Drive an autonomous 8x8 chess research session using Pi (`pi -p --mode json`)."""
+"""Drive an autonomous 8x8 chess research session."""
 
 from __future__ import annotations
 
@@ -19,9 +19,18 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from engine.build import build as build_engine  # noqa: E402
-from engine.build import lib_path as engine_lib_path  # noqa: E402
+scripts_dir = Path(__file__).resolve().parent
+if str(scripts_dir) not in sys.path:
+    sys.path.insert(0, str(scripts_dir))
 
+from harnesses import (
+    DEFAULT_HARNESS,
+    VALID_HARNESSES,
+    build_round_command,
+    check_harness_binary,
+    export_transcript,
+    parse_harness_events,
+)
 ALLOWED_EDIT_FILES = {"model.py", "train.py", "config.json"}
 FORBIDDEN_TRAIN_TOKENS = (
     "ab_actions",
@@ -60,9 +69,23 @@ def _kill_proc_group(proc: subprocess.Popen[bytes] | subprocess.Popen[str]) -> N
             pass
 
 
+def _last_metric(path: Path) -> dict:
+    if path.is_file():
+        for line in reversed(path.read_text(errors="replace").splitlines()):
+            try:
+                metric = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(metric, dict):
+                return metric
+    return {}
+
+
 def _collect_runs(runs_dir: Path) -> tuple[list[dict], dict | None]:
     if not runs_dir.exists():
         return [], None
+    gauntlet = json.loads((REPO_ROOT / "engine" / "ladder.json").read_text())["gauntlet"]
+    non_sf_rungs = {r for r in gauntlet if not r.startswith("sf-")}
     entries: list[dict] = []
     for run_path in sorted(p for p in runs_dir.iterdir() if p.is_dir()):
         weights_file = run_path / "weights.safetensors"
@@ -70,40 +93,45 @@ def _collect_runs(runs_dir: Path) -> tuple[list[dict], dict | None]:
         metrics_file = run_path / "metrics.jsonl"
         eval_files = sorted(run_path.glob("eval*.json"))
         best_eval = None
+        best_key = None
         for ef in eval_files:
             try:
                 ev = json.loads(ef.read_text())
             except Exception:
                 continue
-            score_key = ev.get("elo") if ev.get("elo") is not None else ev.get("headline_score")
-            if best_eval is None or (
-                score_key is not None
-                and score_key > (
-                    best_eval.get("elo")
-                    if best_eval.get("elo") is not None
-                    else best_eval.get("headline_score", -1e9)
-                )
-            ):
+            if not isinstance(ev, dict):
+                continue
+            results = ev.get("results")
+            games = []
+            if isinstance(results, dict):
+                for row in results.values():
+                    count = row.get("games") if isinstance(row, dict) else None
+                    games.append(count if isinstance(count, (int, float)) else 0)
+            elo = ev.get("elo")
+            has_elo = isinstance(elo, (int, float))
+            eligible = (
+                has_elo and isinstance(results, dict) and non_sf_rungs <= results.keys()
+                and all(count >= 20 for count in games)
+            )
+            score = elo if has_elo else ev.get("headline_score")
+            key = (eligible, has_elo, sum(games), score if isinstance(score, (int, float)) else -float("inf"))
+            if best_key is None or key > best_key:
                 best_eval = ev
                 best_eval["_eval_file"] = ef.name
+                best_key = key
 
-        last_metric = None
-        if metrics_file.exists():
-            lines = [ln.strip() for ln in metrics_file.read_text().splitlines() if ln.strip()]
-            if lines:
-                try:
-                    last_metric = json.loads(lines[-1])
-                except Exception:
-                    pass
-
+        last_metric = _last_metric(metrics_file)
         entries.append(
             {
                 "run_id": run_path.name,
-                "has_weights": weights_file.exists(),
-                "has_config": config_file.exists(),
+                "has_model": (run_path / "model.py").is_file(),
+                "model_path": str(run_path / "model.py"),
+                "eligible_ladder": bool(best_key and best_key[0]),
+                "has_weights": weights_file.is_file(),
+                "has_config": config_file.is_file(),
                 "weights_path": str(weights_file),
                 "config_path": str(config_file),
-                "elo": best_eval.get("elo") if best_eval else None,
+                "elo": best_eval["elo"] if best_key and best_key[1] else None,
                 "elo_se": best_eval.get("elo_se") if best_eval else None,
                 "elo_ci95": best_eval.get("elo_ci95") if best_eval else None,
                 "headline_score": best_eval.get("headline_score") if best_eval else None,
@@ -114,19 +142,22 @@ def _collect_runs(runs_dir: Path) -> tuple[list[dict], dict | None]:
             }
         )
 
-    evaluated = [e for e in entries if e["has_weights"] and e["has_config"] and e["elo"] is not None]
-    if evaluated:
-        best = max(evaluated, key=lambda e: float(e["elo"]))
-        return entries, best
-    with_weights = [e for e in entries if e["has_weights"] and e["has_config"]]
-    return entries, (with_weights[-1] if with_weights else None)
+    checkpoints = [e for e in entries if e["has_weights"] and e["has_config"]]
+    best = max(
+        reversed(checkpoints),
+        key=lambda e: (e["eligible_ladder"], e["elo"] is not None,
+                       e["elo"] if e["elo"] is not None else -1e9),
+        default=None,
+    )
+    return entries, best
 
 
 def _audit_worktree(worktree: Path, base_sha: str) -> dict:
-    diff_files = _run_git(["diff", "--name-only", base_sha], cwd=worktree, check=False).stdout.splitlines()
-    untracked = _run_git(
-        ["ls-files", "--others", "--exclude-standard"], cwd=worktree, check=False
-    ).stdout.splitlines()
+    diff = _run_git(["diff", "--name-only", base_sha], cwd=worktree, check=False)
+    listing = _run_git(["ls-files", "--others", "--exclude-standard"], cwd=worktree, check=False)
+    diff_files = diff.stdout.splitlines()
+    untracked = listing.stdout.splitlines()
+    git_errors = [res.stderr or f"git exited {res.returncode}" for res in (diff, listing) if res.returncode]
 
     changed = sorted(
         {
@@ -144,90 +175,39 @@ def _audit_worktree(worktree: Path, base_sha: str) -> dict:
     ]
 
     forbidden_hits: dict[str, list[str]] = {}
-    for rel in ("train.py", "model.py"):
-        fpath = worktree / rel
-        if fpath.exists():
-            src = fpath.read_text(errors="replace")
+    runs = worktree / "runs"
+    for path in (worktree / "train.py", worktree / "model.py",
+                 *runs.glob("*/model.py"), *runs.glob("*/workspace.patch")):
+        if path.is_file():
+            src = path.read_text(errors="replace")
+            if path.name == "workspace.patch":
+                src = "\n".join(line for line in src.splitlines() if line.startswith("+") and not line.startswith("+++ "))
             hits = [tok for tok in FORBIDDEN_TRAIN_TOKENS if tok in src]
             if hits:
-                forbidden_hits[rel] = hits
+                forbidden_hits[str(path.relative_to(worktree))] = hits
+
+    duration_violations = {}
+    for path in runs.glob("*/metrics.jsonl"):
+        wall_s = _last_metric(path).get("wall_s")
+        if isinstance(wall_s, (int, float)) and wall_s > 960.0:
+            duration_violations[path.parent.name] = wall_s
 
     return {
-        "passed": len(tampered) == 0 and len(forbidden_hits) == 0,
+        "passed": not (tampered or forbidden_hits or duration_violations or git_errors),
+        "duration_violations": duration_violations,
+        "git_errors": git_errors,
         "changed_files": changed,
         "tampered_files": tampered,
         "forbidden_hits": forbidden_hits,
     }
 
 
-def _parse_pi_events(event_files: list[Path]) -> dict:
-    assistant_turns = 0
-    tool_calls: dict[str, int] = {}
-    guard_blocks = 0
-    usage_totals = {
-        "input": 0,
-        "output": 0,
-        "cacheRead": 0,
-        "cacheWrite": 0,
-        "reasoning": 0,
-        "totalTokens": 0,
-        "cost_total": 0.0,
-    }
-    errors: list[str] = []
-
-    for ef in event_files:
-        for line in ef.read_text(errors="replace").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                ev = json.loads(line)
-            except Exception:
-                continue
-            etype = ev.get("type")
-            if etype == "message_end":
-                msg = ev.get("message") or {}
-                role = msg.get("role")
-                if role == "assistant":
-                    assistant_turns += 1
-                    for part in msg.get("content") or []:
-                        if isinstance(part, dict) and part.get("type") == "toolCall":
-                            name = str(part.get("name") or "unknown")
-                            tool_calls[name] = tool_calls.get(name, 0) + 1
-                    usage = msg.get("usage") or {}
-                    for k in ("input", "output", "cacheRead", "cacheWrite", "reasoning", "totalTokens"):
-                        usage_totals[k] += int(usage.get(k) or 0)
-                    cost = usage.get("cost") or {}
-                    usage_totals["cost_total"] += float(cost.get("total") or 0.0)
-                    if msg.get("errorMessage"):
-                        errors.append(str(msg["errorMessage"]))
-                elif role == "toolResult" and msg.get("isError"):
-                    txt = " ".join(
-                        str(p.get("text") or "")
-                        for p in (msg.get("content") or [])
-                        if isinstance(p, dict)
-                    )
-                    if "Autoresearch guard:" in txt:
-                        guard_blocks += 1
-            elif etype == "tool_execution_end" and ev.get("isError"):
-                res = ev.get("result") or {}
-                txt = " ".join(
-                    str(p.get("text") or "")
-                    for p in (res.get("content") or [])
-                    if isinstance(p, dict)
-                )
-                if "Autoresearch guard:" in txt:
-                    guard_blocks += 1
-
-    usage_totals["cost_total"] = round(usage_totals["cost_total"], 6)
-    return {
-        "rounds": len(event_files),
-        "assistant_turns": assistant_turns,
-        "tool_calls": tool_calls,
-        "guard_blocks": guard_blocks,
-        "usage": usage_totals,
-        "errors": errors,
-    }
+def compute_verified_result(audit: dict | None, ind_eval: dict | None) -> tuple[float | None, list[float] | None]:
+    if (isinstance(audit, dict) and audit.get("passed") is True
+            and isinstance(ind_eval, dict) and "error" not in ind_eval
+            and isinstance(ind_eval.get("elo"), (int, float))):
+        return float(ind_eval["elo"]), ind_eval.get("elo_ci95")
+    return None, None
 
 
 def _independent_eval(
@@ -243,7 +223,14 @@ def _independent_eval(
         tmp_dir = Path(tmp)
         shutil.copytree(repo_root / "engine", tmp_dir / "engine")
         shutil.copy2(repo_root / "eval.py", tmp_dir / "eval.py")
-        shutil.copy2(worktree / "model.py", tmp_dir / "model.py")
+        checkpoint_model = Path(best_run["model_path"]) if best_run.get("model_path") else None
+        if checkpoint_model and checkpoint_model.is_file():
+            model_source = "checkpoint"
+            model_path = checkpoint_model
+        else:
+            model_source = "worktree_fallback"
+            model_path = worktree / "model.py"
+        shutil.copy2(model_path, tmp_dir / "model.py")
 
         env = os.environ.copy()
         env["PYTHONPATH"] = str(tmp_dir)
@@ -261,6 +248,8 @@ def _independent_eval(
                 best_run["weights_path"],
                 "--openings",
                 str(eval_openings),
+                "--opening-split",
+                "holdout",
                 "--out",
                 str(out_path),
             ],
@@ -273,6 +262,8 @@ def _independent_eval(
     ev = json.loads(out_path.read_text())
     return {
         "run_id": best_run["run_id"],
+        "model_source": model_source,
+        "opening_split": "holdout",
         "elo": ev.get("elo"),
         "elo_se": ev.get("elo_se"),
         "elo_ci95": ev.get("elo_ci95"),
@@ -315,12 +306,13 @@ def _continue_prompt(remaining_s: float, runs: list[dict], best_run: dict | None
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run Pi autonomous research session on 8x8 chess")
-    parser.add_argument("--model", required=True, help="Pi model spec, e.g. openai-codex/gpt-6.2-sol")
+    parser = argparse.ArgumentParser(description="Run autonomous research session on 8x8 chess")
+    parser.add_argument("--harness", choices=VALID_HARNESSES, default=DEFAULT_HARNESS)
+    parser.add_argument("--model", required=True, help="Harness model spec, e.g. openai-codex/gpt-6.2-sol")
     parser.add_argument("--thinking", default="high", choices=VALID_THINKING)
     parser.add_argument("--outer-seconds", type=float, default=7200.0, help="Total outer session wall-clock cap (s)")
     parser.add_argument("--session", type=str, default=None, help="Session label for traces/ directory")
-    parser.add_argument("--max-rounds", type=int, default=50, help="Max Pi resume rounds within outer cap")
+    parser.add_argument("--max-rounds", type=int, default=50, help="Max resume rounds within outer cap")
     parser.add_argument("--eval-openings", type=int, default=50, help="Openings per rung for independent post-run eval")
     parser.add_argument("--no-guard", action="store_true", help="Disable .pi/guard.ts extension")
     parser.add_argument("--keep-worktree", action="store_true", help="Keep git worktree after archiving")
@@ -328,9 +320,11 @@ def main() -> None:
     args = parser.parse_args()
 
     assert args.outer_seconds > 0 and args.max_rounds >= 1 and args.eval_openings >= 1
-    assert shutil.which("pi") is not None, "Missing `pi` binary on PATH"
+    check_harness_binary(args.harness)
 
     base_sha = _run_git(["rev-parse", "--verify", "HEAD"], cwd=REPO_ROOT).stdout.strip()
+    from engine.build import build as build_engine, lib_path as engine_lib_path
+
     lib = engine_lib_path()
     if not lib.exists():
         lib = build_engine()
@@ -360,7 +354,10 @@ def main() -> None:
     shutil.copy2(lib, worktree / "engine" / lib.name)
 
     session_uuid = str(uuid.uuid4())
+    guard_path = REPO_ROOT / ".pi" / "guard.ts" if args.harness == "pi" and not args.no_guard else None
     session_meta = {
+        "session_label": safe_label,
+        "harness": args.harness,
         "session_name": trace_dir.name,
         "session_uuid": session_uuid,
         "started_at_utc": datetime.now(timezone.utc).isoformat(),
@@ -369,38 +366,13 @@ def main() -> None:
         "model": args.model,
         "thinking": args.thinking,
         "outer_seconds_cap": float(args.outer_seconds),
-        "guard_enabled": not args.no_guard,
+        "guard_enabled": guard_path is not None,
         "pid": os.getpid(),
     }
     (trace_dir / "session_meta.json").write_text(json.dumps(session_meta, indent=2) + "\n")
-    guard_path = REPO_ROOT / ".pi" / "guard.ts"
-    base_cmd = [
-        "pi",
-        "-p",
-        "--mode",
-        "json",
-        "--session-dir",
-        str(pi_sessions_dir),
-        "--session-id",
-        session_uuid,
-        "--no-extensions",
-        "--no-mcp",
-        "--no-skills",
-        "--no-prompt-templates",
-        "--no-context-files",
-        "--offline",
-        "--tools",
-        "read,bash,edit,write",
-        "--model",
-        args.model,
-        "--thinking",
-        args.thinking,
-        "--append-system-prompt",
-        str(worktree / "instructions.md"),
-    ]
-    if not args.no_guard:
-        assert guard_path.exists(), f"Missing Pi guard extension: {guard_path}"
-        base_cmd.extend(["-e", str(guard_path)])
+    if guard_path is not None:
+        assert guard_path.is_file(), f"Missing Pi guard extension: {guard_path}"
+    session_ref = None
 
     t_start = time.monotonic()
     deadline = t_start + float(args.outer_seconds)
@@ -410,7 +382,7 @@ def main() -> None:
     stop_reason = "completed"
 
     print(
-        f"Starting Pi autoresearch: trace={trace_dir.name} model={args.model} "
+        f"Starting {args.harness} autoresearch: trace={trace_dir.name} model={args.model} "
         f"thinking={args.thinking} outer={args.outer_seconds:.0f}s base={base_sha[:8]}"
     )
 
@@ -427,23 +399,30 @@ def main() -> None:
                 cur_runs, cur_best = _collect_runs(worktree / "runs")
                 prompt = _continue_prompt(remaining, cur_runs, cur_best)
 
-            ev_path = raw_dir / f"pi_events_round_{round_idx:02d}.jsonl"
-            err_path = raw_dir / f"pi_stderr_round_{round_idx:02d}.log"
+            ev_path = raw_dir / f"events_round_{round_idx:02d}.jsonl"
+            err_path = raw_dir / f"stderr_round_{round_idx:02d}.log"
             event_files.append(ev_path)
 
+            cmd, stdin_bytes = build_round_command(
+                args.harness, model=args.model, thinking=args.thinking, worktree=worktree,
+                instructions_path=worktree / "instructions.md", prompt=prompt, round_idx=round_idx,
+                session_uuid=session_uuid, session_ref=session_ref, pi_sessions_dir=pi_sessions_dir,
+                guard_path=guard_path,
+            )
             r_t0 = time.monotonic()
             with ev_path.open("wb") as fout, err_path.open("wb") as ferr:
                 proc = subprocess.Popen(
-                    base_cmd + ["--", prompt],
+                    cmd,
                     cwd=worktree,
-                    stdin=subprocess.DEVNULL,
+                    stdin=subprocess.PIPE if stdin_bytes is not None else subprocess.DEVNULL,
                     stdout=fout,
                     stderr=ferr,
                     start_new_session=True,
                 )
                 timed_out = False
                 try:
-                    rc = proc.wait(timeout=max(1.0, deadline - time.monotonic()))
+                    proc.communicate(input=stdin_bytes, timeout=max(0.0, deadline - time.monotonic()))
+                    rc = proc.returncode
                 except subprocess.TimeoutExpired:
                     timed_out = True
                     _kill_proc_group(proc)
@@ -456,6 +435,8 @@ def main() -> None:
                     )
                     break
 
+            parsed = parse_harness_events(event_files, harness=args.harness)
+            session_ref = parsed.get("session_ref") or session_ref
             r_dt = time.monotonic() - r_t0
             round_meta.append(
                 {"round": round_idx, "rc": rc, "timed_out": timed_out, "seconds": round(r_dt, 2)}
@@ -465,7 +446,7 @@ def main() -> None:
                 stop_reason = "outer_budget_exhausted"
                 break
             if rc != 0:
-                stop_reason = f"pi_exit_{rc}"
+                stop_reason = f"{args.harness}_exit_{rc}"
                 break
             if round_idx == args.max_rounds:
                 stop_reason = "max_rounds_reached"
@@ -501,25 +482,24 @@ def main() -> None:
             except Exception as exc:
                 ind_eval = {"error": str(exc)}
 
-        pi_stats = _parse_pi_events(event_files)
+        verified_elo, verified_elo_ci95 = compute_verified_result(audit, ind_eval)
+        pi_stats = parse_harness_events(event_files, harness=args.harness)
+        session_ref = pi_stats.get("session_ref") or session_ref
 
         session_files = sorted(pi_sessions_dir.rglob("*.jsonl"))
         transcript_html = trace_dir / "transcript.html"
-        exported_html = False
-        if session_files:
-            exp_res = subprocess.run(
-                ["pi", "--export", str(session_files[0]), str(transcript_html)],
-                cwd=REPO_ROOT,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            exported_html = exp_res.returncode == 0 and transcript_html.exists()
+        exported_html = export_transcript(
+            args.harness, trace_dir=trace_dir, pi_sessions_dir=pi_sessions_dir,
+            event_files=event_files, session_ref=session_ref, out_html=transcript_html,
+        )
 
         bundle_path = trace_dir / "repo.bundle"
         _run_git(["bundle", "create", str(bundle_path), "--all"], cwd=worktree)
 
         summary = {
+            "harness": args.harness,
+            "verified_elo": verified_elo,
+            "verified_elo_ci95": verified_elo_ci95,
             "session_name": trace_dir.name,
             "session_uuid": session_uuid,
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
@@ -529,7 +509,7 @@ def main() -> None:
             "outer_seconds_cap": float(args.outer_seconds),
             "wall_seconds": round(total_wall_s, 2),
             "stop_reason": stop_reason,
-            "guard_enabled": not args.no_guard,
+            "guard_enabled": guard_path is not None,
             "rounds": round_meta,
             "pi_stats": pi_stats,
             "audit": audit,
@@ -566,11 +546,6 @@ def main() -> None:
             shutil.copytree(trace_dir, mirror)
             print(f"Mirrored trace -> {mirror}")
 
-        verified_elo = (
-            ind_eval.get("elo")
-            if isinstance(ind_eval, dict) and ind_eval.get("elo") is not None
-            else (best_run.get("elo") if best_run else None)
-        )
         print(
             f"Finished {trace_dir.name} in {total_wall_s:.1f}s ({stop_reason}) | "
             f"audit_passed={audit['passed']} | runs={len(runs_summary)} | verified_elo={verified_elo}"

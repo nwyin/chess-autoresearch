@@ -1,4 +1,4 @@
-"""Sequentially run Pi autoresearch across multiple models and build a sweep scoreboard."""
+"""Sequentially run autoresearch across multiple models and build a sweep scoreboard."""
 
 from __future__ import annotations
 
@@ -11,6 +11,12 @@ import subprocess
 import sys
 import time
 
+scripts_dir = Path(__file__).resolve().parent
+if str(scripts_dir) not in sys.path:
+    sys.path.insert(0, str(scripts_dir))
+
+from harnesses import DEFAULT_HARNESS, VALID_HARNESSES
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 DEFAULT_MODELS = [
@@ -21,12 +27,6 @@ DEFAULT_MODELS = [
     "openai-codex/gpt-6-astra",
     "openai-codex/gpt-5.6-sol",
 ]
-
-
-def _list_trace_dirs(traces_root: Path) -> set[str]:
-    if not traces_root.is_dir():
-        return set()
-    return {p.name for p in traces_root.iterdir() if p.is_dir() and not p.name.startswith(".")}
 
 
 def _safe_tag(tag: str) -> str:
@@ -68,19 +68,17 @@ def _extract_entry(model: str, rc: int, wall_s: float, trace_dir: Path | None) -
         return entry
 
     ind = summary.get("independent_eval") if isinstance(summary.get("independent_eval"), dict) else {}
-    best = summary.get("best_run") if isinstance(summary.get("best_run"), dict) else {}
     audit = summary.get("audit") if isinstance(summary.get("audit"), dict) else {}
     pi_stats = summary.get("pi_stats") if isinstance(summary.get("pi_stats"), dict) else {}
     usage = pi_stats.get("usage") if isinstance(pi_stats.get("usage"), dict) else {}
 
-    verified_elo = ind.get("elo") if ind.get("elo") is not None else best.get("elo")
-    elo_ci95 = ind.get("elo_ci95") if ind.get("elo_ci95") is not None else best.get("elo_ci95")
+    verified = audit.get("passed") is True and "error" not in ind and isinstance(ind.get("elo"), (int, float))
 
     entry.update(
         {
             "stop_reason": summary.get("stop_reason"),
-            "verified_elo": verified_elo,
-            "elo_ci95": elo_ci95,
+            "verified_elo": ind["elo"] if verified else None,
+            "elo_ci95": ind.get("elo_ci95") if verified else None,
             "audit_passed": audit.get("passed"),
             "runs_count": len(summary.get("runs") or []),
             "wall_seconds": summary.get("wall_seconds"),
@@ -96,7 +94,7 @@ def _extract_entry(model: str, rc: int, wall_s: float, trace_dir: Path | None) -
 
 
 def _print_scoreboard(results: list[dict]) -> None:
-    print("\n=== Pi Autoresearch Sweep Scoreboard ===", flush=True)
+    print("\n=== Autoresearch Sweep Scoreboard ===", flush=True)
     header = f"{'Model':<28} {'Trace':<30} {'Elo':>8} {'95% CI':>15} {'Runs':>5} {'Audit':>6} {'Wall(s)':>9} {'Tokens':>10} {'Stop'}"
     print(header, flush=True)
     print("-" * len(header), flush=True)
@@ -121,12 +119,13 @@ def _print_scoreboard(results: list[dict]) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Sequential Pi autoresearch sweep across multiple models")
-    parser.add_argument("--models", nargs="+", default=list(DEFAULT_MODELS), help="Ordered list of Pi models")
-    parser.add_argument("--thinking", default="high", help="Pi thinking level (default: high)")
+    parser = argparse.ArgumentParser(description="Sequential autoresearch sweep across multiple models")
+    parser.add_argument("--harness", choices=VALID_HARNESSES, default=DEFAULT_HARNESS)
+    parser.add_argument("--models", nargs="+", default=list(DEFAULT_MODELS), help="Ordered list of models")
+    parser.add_argument("--thinking", default="high", help="Harness thinking level (default: high)")
     parser.add_argument("--outer-seconds", type=float, default=7200.0, help="Outer wall-clock cap per model (s)")
     parser.add_argument("--eval-openings", type=int, default=50, help="Openings per rung for independent eval")
-    parser.add_argument("--max-rounds", type=int, default=50, help="Max Pi rounds per model")
+    parser.add_argument("--max-rounds", type=int, default=50, help="Max rounds per model")
     parser.add_argument("--sweep-tag", default="sol_astra_overnight", help="Manifest tag name")
     parser.add_argument("--backup-dir", default=os.environ.get("CHESS_AR_BACKUP_DIR"), help="Optional trace mirror dir")
     args = parser.parse_args()
@@ -136,7 +135,7 @@ def main() -> None:
 
     traces_root = REPO_ROOT / "traces"
     traces_root.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
     manifest_path = traces_root / f"sweep_{stamp}_{_safe_tag(args.sweep_tag)}.json"
 
     manifest = {
@@ -144,6 +143,7 @@ def main() -> None:
         "finished_at_utc": None,
         "status": "running",
         "thinking": args.thinking,
+        "harness": args.harness,
         "outer_seconds": float(args.outer_seconds),
         "eval_openings": int(args.eval_openings),
         "max_rounds": int(args.max_rounds),
@@ -159,12 +159,16 @@ def main() -> None:
             f"(thinking={args.thinking}, outer={args.outer_seconds:.0f}s)...",
             flush=True,
         )
-        before = _list_trace_dirs(traces_root)
+        session = f"{stamp}_{idx:02d}_{_safe_tag(model)}"
         cmd = [
             "uv",
             "run",
             "python",
             "scripts/run_autoresearch.py",
+            "--session",
+            session,
+            "--harness",
+            args.harness,
             "--model",
             model,
             "--thinking",
@@ -185,11 +189,9 @@ def main() -> None:
         if res.returncode != 0:
             print(f"[{idx}/{len(args.models)}] WARNING: {model} exited with rc={res.returncode}", flush=True)
 
-        after = _list_trace_dirs(traces_root)
-        created = sorted(after - before, reverse=True)
-        trace_dir = (traces_root / created[0]) if created else None
-
+        trace_dir = next((p for p in traces_root.glob(f"*_{session}") if p.is_dir()), None)
         entry = _extract_entry(model, res.returncode, wall_s, trace_dir)
+        entry["harness"] = args.harness
         manifest["results"].append(entry)
         _write_manifest(manifest_path, manifest)
 
