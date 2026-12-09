@@ -443,6 +443,8 @@ def _load_trace_session(trace_dir: Path, now: float, include_runs: bool) -> dict
         "tool_calls": tool_calls,
         "total_tool_calls": stats.get("total_tool_calls", sum(tool_calls.values())),
         "guard_blocks": stats.get("guard_blocks", 0),
+        "context_edits": stats.get("context_edits", 0),
+        "context_reverts": stats.get("context_reverts", 0),
         "tokens": usage,
         "cost_usd": round(float(cost_total or 0), 6),
         "current_activity": activity,

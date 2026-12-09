@@ -738,10 +738,12 @@
         const totalTok = (sess.tokens && sess.tokens.totalTokens) || 0;
         const compact = sess.tokens?.compaction_tokens;
         const compactNote = compact > 0 ? ` (+${fmtTokens(compact)} compact)` : "";
+        const ctxEdits = Number(sess.context_edits || 0);
+        const ctxNote = ctxEdits > 0 ? ` · ${ctxEdits} ctx edit${ctxEdits === 1 ? "" : "s"}` : "";
         el("kpi-cost").textContent = sess.kind === "local" ? "local" : `$${cost.toFixed(3)}`;
         el("kpi-cost-sub").textContent = sess.kind === "local"
           ? "no usage recorded"
-          : `${fmtTokens(totalTok)} tokens${compactNote}`;
+          : `${fmtTokens(totalTok)} tokens${compactNote}${ctxNote}`;
       }
 
       function renderChart(data) {

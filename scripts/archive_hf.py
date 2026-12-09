@@ -217,8 +217,10 @@ def _stage_session(trace_dir: Path, dst_session: Path) -> dict[str, int]:
 
     pi_dir = trace_dir / "pi_sessions"
     if pi_dir.is_dir():
-        for jf in sorted(pi_dir.glob("*.jsonl")):
-            _copy_if_file(jf, dst_session / "pi_sessions" / jf.name)
+        for pattern in ("*.jsonl", "context.json"):
+            for jf in sorted(pi_dir.rglob(pattern)):
+                if jf.is_file():
+                    _copy_if_file(jf, dst_session / "pi_sessions" / jf.relative_to(pi_dir))
 
     raw_dir = trace_dir / "raw"
     for rname in ("git_diff.patch", "git_log.txt", "git_status.txt"):

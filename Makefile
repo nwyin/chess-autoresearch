@@ -1,4 +1,4 @@
-HARNESS ?= pi
+HARNESS ?= freehand
 MODEL ?= openai-codex/gpt-6.2-sol
 THINKING ?= high
 OUTER_SECONDS ?= 7200
@@ -6,7 +6,7 @@ DASHBOARD_PORT ?= 8765
 HF_REPO ?= t14n/chess-autoresearch-traces
 SETUP_TAG ?= 2h-selfplay-v1
 
-.PHONY: build calibrate verify train eval autoresearch dashboard archive-hf
+.PHONY: build calibrate verify train eval autoresearch sweep dashboard archive-hf
 
 build:
 	uv run python engine/build.py
@@ -25,6 +25,9 @@ eval: build
 
 autoresearch: build
 	uv run python scripts/run_autoresearch.py --harness $(HARNESS) --model $(MODEL) --thinking $(THINKING) --outer-seconds $(OUTER_SECONDS)
+
+sweep: build
+	uv run python scripts/run_sweep.py --harness $(HARNESS) --thinking $(THINKING) --outer-seconds $(OUTER_SECONDS)
 
 dashboard: build
 	uv run python scripts/dashboard.py --port $(DASHBOARD_PORT)

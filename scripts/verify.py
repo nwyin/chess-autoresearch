@@ -259,7 +259,32 @@ def verify_elo_ladder() -> None:
     )
     assert eval_split_chk.returncode == 0, f"opening split check failed: {eval_split_chk.stderr}"
     assert (REPO_ROOT / "scripts" / "harnesses.py").is_file(), "Missing scripts/harnesses.py"
-    print("[PASS] 900s hard cap, self-play-only, opening-split, harness, dashboard, and HF CLI checks")
+    fh_chk = subprocess.run(
+        [
+            "uv",
+            "run",
+            "python",
+            "-c",
+            "import json, tempfile, sys; from pathlib import Path; sys.path.insert(0, 'scripts'); "
+            "import harnesses as h; assert h.DEFAULT_HARNESS == 'freehand'; h.check_harness_binary('freehand'); "
+            "p = Path(tempfile.mkdtemp()) / 'events_round_01.jsonl'; "
+            "p.write_text('\\n'.join(["
+            "json.dumps({'type':'session','ts':1700000000000,'id':'s1','dir':'/tmp/s1'}),"
+            "json.dumps({'type':'tool_start','ts':1700000001000,'name':'bash','command':'ls'}),"
+            "json.dumps({'type':'context_edit','ts':1700000002000}),"
+            "json.dumps({'type':'assistant_end','ts':1700000003000,'usage':{'input':400,'output':100,'totalTokens':500,'cost':{'total':0.02}}}),"
+            "json.dumps({'type':'result','ts':1700000004000,'status':'done','costUsd':0.02,'tokens':{'input':400,'output':100}}),"
+            "]) + '\\n'); "
+            "st = h.parse_harness_events([p], 'freehand'); "
+            "assert st['usage']['totalTokens']==500 and abs(st['usage']['cost_total']-0.02)<1e-6 and st['context_edits']==1 and st['total_tool_calls']==1",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert fh_chk.returncode == 0, f"freehand harness check failed: {fh_chk.stderr}"
+    print("[PASS] 900s hard cap, self-play-only, opening-split, freehand/harness, dashboard, and HF CLI checks")
 
 
 def verify_mlx_smoke_and_trace() -> None:
