@@ -128,7 +128,7 @@ def _runs_root_fingerprint(runs_root: Path, now: float) -> tuple:
     try:
         with os.scandir(runs_root) as it:
             subdirs = sorted(
-                (e for e in it if e.is_dir(follow_symlinks=False) and _is_safe_name(e.name)),
+                (e for e in it if e.is_dir(follow_symlinks=False) and _is_safe_name(e.name) and not e.name.startswith("_")),
                 key=lambda e: e.name,
             )
     except OSError:
@@ -455,7 +455,7 @@ def _discover_run_dirs(run_roots: list[Path]) -> dict[str, Path]:
         except OSError:
             continue
         for entry in entries:
-            if not entry.is_dir() or not _is_safe_name(entry.name):
+            if not entry.is_dir() or not _is_safe_name(entry.name) or entry.name.startswith("_"):
                 continue
             prev = chosen.get(entry.name)
             if prev is None:

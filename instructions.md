@@ -28,5 +28,11 @@
 - Outcomes are fit via Bradley-Terry / Elo MLE anchored to Stockfish's `UCI_Elo` scale, reporting `elo +/- ci95_half` (`95% CI`). Maximize `elo`.
 
 ## Commands
-- Train: `uv run python train.py`
-- Evaluate: `uv run python eval.py --run-dir runs/<run_id>`
+- **Local backend**:
+  - Train: `uv run python train.py`
+  - Evaluate: `uv run python eval.py --run-dir runs/<run_id>`
+- **Modal remote GPU backend** (when `CHESS_AR_BACKEND=modal` / instructed by your session prompt):
+  - Train remotely: `uv run python scripts/modal_run.py train [--seconds N --tag NAME --config PATH --run-dir runs/<run_id>]`
+  - Evaluate remotely: `uv run python scripts/modal_run.py eval --run-dir runs/<run_id>`
+  - Probe/exec remotely: `uv run python scripts/modal_run.py exec -- <command...>`
+  - Remote stdout/stderr streams live to your terminal and is saved locally under `runs/<run_id>/train.log`, `runs/<run_id>/eval.log`, `runs/_remote_logs/*_exec.log`, and `runs/remote_runs.jsonl`.

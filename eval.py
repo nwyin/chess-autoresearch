@@ -9,9 +9,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-import mlx.core as mx
-import mlx.utils
 import numpy as np
+import torch
 
 from engine.elo import DEFAULT_LADDER_PATH, estimate_elo, load_ladder
 from engine.env import (
@@ -23,16 +22,15 @@ from engine.env import (
     generate_2ply_openings,
 )
 from engine.stockfish import StockfishPool, find_stockfish
-from model import PolicyNet
+from model import PolicyNet, count_params, get_device, load_weights
 
 
 def _count_params(model: PolicyNet) -> int:
-    return sum(int(v.size) for _, v in mlx.utils.tree_flatten(model.parameters()))
+    return count_params(model)
 
 
-def _load_weights(model: PolicyNet, path: str) -> None:
-    weights = mx.load(path)
-    model.load_weights(list(weights.items()))
+def _load_weights(model: PolicyNet, path: str, device: torch.device | str | None = None) -> None:
+    load_weights(model, path, device=device)
 
 
 def parse_opponent(name: str) -> tuple[str, int, int, float]:
@@ -255,8 +253,10 @@ def play_match(
 
     fwd_time_s = 0.0
     fwd_moves = 0
+    device = next(policy.parameters()).device
 
     try:
+        policy.eval()
         env.reset_openings(p1_paired, p2_paired)
         while True:
             obs_np, mask_np, stm_np, status_np = env.observe()
@@ -271,14 +271,18 @@ def play_match(
             if np.any(need_policy):
                 idx = np.flatnonzero(need_policy)
                 t0 = time.perf_counter()
-                logits = policy(mx.array(obs_np[idx]))
-                masked = mx.where(mx.array(mask_np[idx].astype(bool)), logits, -1e9)
-                pol_act = mx.argmax(masked, axis=-1)
-                mx.eval(pol_act)
+                with torch.inference_mode():
+                    obs_t = torch.from_numpy(obs_np[idx]).to(device)
+                    mask_t = torch.from_numpy(mask_np[idx].astype(bool)).to(device)
+                    logits = policy(obs_t)
+                    masked = logits.masked_fill(~mask_t, -1e9)
+                    pol_act = masked.argmax(dim=-1)
+                    if device.type == "cuda":
+                        torch.cuda.synchronize(device)
                 fwd_time_s += time.perf_counter() - t0
                 fwd_moves += int(idx.size)
 
-                pol_np = np.asarray(pol_act, dtype=np.int32)
+                pol_np = pol_act.cpu().numpy().astype(np.int32)
                 for pos, i in enumerate(idx):
                     a = int(pol_np[pos])
                     assert mask_np[i, a] == 1, f"Illegal policy move {a} in game {i}"
@@ -382,13 +386,14 @@ def main() -> None:
     )
     cfg = json.loads(cfg_path.read_text())
 
-    policy = PolicyNet(channels=int(cfg["channels"]), num_blocks=int(cfg["num_blocks"]))
+    device = get_device()
+    policy = PolicyNet(channels=int(cfg["channels"]), num_blocks=int(cfg["num_blocks"])).to(device)
     weights_spec = args.weights
     if weights_spec is None and args.run_dir:
         weights_spec = str(Path(args.run_dir) / "weights.safetensors")
     if weights_spec and weights_spec != "none":
-        _load_weights(policy, weights_spec)
-    mx.eval(policy.parameters())
+        _load_weights(policy, weights_spec, device=device)
+    policy.eval()
 
     ply1, ply2 = generate_2ply_openings()
     perm = np.random.default_rng(0).permutation(ply1.size)

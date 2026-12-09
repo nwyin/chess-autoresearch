@@ -1,14 +1,16 @@
-"""Sequentially run autoresearch across multiple models and build a sweep scoreboard."""
+"""Run autoresearch across models and harnesses sequentially or in parallel Modal waves."""
 
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import time
 
 scripts_dir = Path(__file__).resolve().parent
@@ -16,6 +18,7 @@ if str(scripts_dir) not in sys.path:
     sys.path.insert(0, str(scripts_dir))
 
 from harnesses import DEFAULT_HARNESS, VALID_HARNESSES
+from modal_run import DEFAULT_MODAL_CPU, DEFAULT_MODAL_GPU, build_modal_image, ensure_modal_app
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -93,9 +96,12 @@ def _extract_entry(model: str, rc: int, wall_s: float, trace_dir: Path | None) -
     return entry
 
 
-def _print_scoreboard(results: list[dict]) -> None:
-    print("\n=== Autoresearch Sweep Scoreboard ===", flush=True)
-    header = f"{'Harness':<10} {'Model':<28} {'Trace':<30} {'Elo':>8} {'95% CI':>15} {'Runs':>5} {'Audit':>6} {'Wall(s)':>9} {'Tokens':>10} {'Stop'}"
+def _print_scoreboard(results: list[dict], title: str = "Autoresearch Sweep Scoreboard") -> None:
+    print(f"\n=== {title} ===", flush=True)
+    header = (
+        f"{'Wave':>4} {'Harness':<10} {'Model':<28} {'Trace':<30} "
+        f"{'Elo':>8} {'95% CI':>15} {'Runs':>5} {'Audit':>6} {'Wall(s)':>9} {'Tokens':>10} {'Stop'}"
+    )
     print(header, flush=True)
     print("-" * len(header), flush=True)
     for r in results:
@@ -112,16 +118,28 @@ def _print_scoreboard(results: list[dict]) -> None:
         stop_s = str(r.get("stop_reason") or f"rc={r['rc']}")
         trace_s = str(r.get("trace_name") or "-")[:29]
         harness_s = str(r.get("harness") or "-")[:9]
+        wave_s = str(r.get("wave") or "-")
         print(
-            f"{harness_s:<10} {r['model']:<28} {trace_s:<30} {elo_s:>8} {ci_s:>15} {r['runs_count']:>5} "
-            f"{audit_s:>6} {wall_s:>9} {tok_s:>10} {stop_s}",
+            f"{wave_s:>4} {harness_s:<10} {r['model']:<28} {trace_s:<30} {elo_s:>8} {ci_s:>15} "
+            f"{r['runs_count']:>5} {audit_s:>6} {wall_s:>9} {tok_s:>10} {stop_s}",
             flush=True,
         )
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Sequential autoresearch sweep across multiple models")
+    parser = argparse.ArgumentParser(description="Run autoresearch sweep across models and harnesses")
     parser.add_argument("--harness", choices=VALID_HARNESSES, default=DEFAULT_HARNESS)
+    parser.add_argument(
+        "--harnesses",
+        nargs="+",
+        choices=VALID_HARNESSES,
+        default=None,
+        help="Optional list of harnesses to sweep (overrides --harness)",
+    )
+    parser.add_argument("--backend", choices=("local", "modal"), default="local", help="Execution backend")
+    parser.add_argument("--modal-gpu", default=DEFAULT_MODAL_GPU, help=f"Modal GPU type (default: {DEFAULT_MODAL_GPU})")
+    parser.add_argument("--modal-cpu", type=float, default=DEFAULT_MODAL_CPU, help=f"Modal vCPUs (default: {DEFAULT_MODAL_CPU:g})")
+    parser.add_argument("--workers", type=int, default=1, help="Concurrent workers per wave (Modal backend only)")
     parser.add_argument("--models", nargs="+", default=list(DEFAULT_MODELS), help="Ordered list of models")
     parser.add_argument("--thinking", default="high", help="Harness thinking level (default: high)")
     parser.add_argument("--outer-seconds", type=float, default=7200.0, help="Outer wall-clock cap per model (s)")
@@ -132,20 +150,38 @@ def main() -> None:
     parser.add_argument("--backup-dir", default=os.environ.get("CHESS_AR_BACKUP_DIR"), help="Optional trace mirror dir")
     args = parser.parse_args()
 
+    harnesses = list(args.harnesses) if args.harnesses else [args.harness]
     assert args.models, "At least one model must be specified"
     assert args.outer_seconds > 0 and args.inner_seconds > 0 and args.eval_openings >= 1 and args.max_rounds >= 1
+    assert args.workers >= 1, "--workers must be >= 1"
+    if args.backend == "local":
+        assert args.workers == 1, "--workers > 1 is only allowed with --backend modal (local MLX/GPU is serial)"
 
     traces_root = REPO_ROOT / "traces"
     traces_root.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
     manifest_path = traces_root / f"sweep_{stamp}_{_safe_tag(args.sweep_tag)}.json"
 
+    jobs: list[tuple[int, str, str]] = []
+    job_idx = 0
+    for h in harnesses:
+        for m in args.models:
+            job_idx += 1
+            jobs.append((job_idx, h, m))
+
+    waves = [jobs[i : i + args.workers] for i in range(0, len(jobs), args.workers)]
+
     manifest = {
         "started_at_utc": datetime.now(timezone.utc).isoformat(),
         "finished_at_utc": None,
         "status": "running",
         "thinking": args.thinking,
-        "harness": args.harness,
+        "harness": harnesses[0],
+        "harnesses_planned": harnesses,
+        "backend": args.backend,
+        "modal_gpu": args.modal_gpu if args.backend == "modal" else None,
+        "modal_cpu": float(args.modal_cpu) if args.backend == "modal" else None,
+        "workers": int(args.workers),
         "outer_seconds": float(args.outer_seconds),
         "inner_seconds": float(args.inner_seconds),
         "eval_openings": int(args.eval_openings),
@@ -156,13 +192,26 @@ def main() -> None:
     _write_manifest(manifest_path, manifest)
     print(f"Sweep manifest -> {manifest_path}", flush=True)
 
-    for idx, model in enumerate(args.models, start=1):
+    if args.backend == "modal":
         print(
-            f"\n[{idx}/{len(args.models)}] Starting {model} "
-            f"(thinking={args.thinking}, outer={args.outer_seconds:.0f}s, inner={args.inner_seconds:.0f}s)...",
+            f"Pre-warming Modal image (gpu={args.modal_gpu}, cpu={args.modal_cpu:g}, "
+            f"workers={args.workers}, waves={len(waves)})...",
             flush=True,
         )
-        session = f"{stamp}_{idx:02d}_{_safe_tag(model)}"
+        app = ensure_modal_app()
+        img = build_modal_image().build(app)
+        print(f"Modal image ready: {img.object_id}", flush=True)
+
+    manifest_lock = threading.Lock()
+    total_jobs = len(jobs)
+
+    def _run_job(wave_idx: int, idx: int, harness: str, model: str) -> dict:
+        print(
+            f"\n[wave {wave_idx}/{len(waves)} | {idx}/{total_jobs}] Starting {harness} / {model} "
+            f"(backend={args.backend}, thinking={args.thinking}, outer={args.outer_seconds:.0f}s, inner={args.inner_seconds:.0f}s)...",
+            flush=True,
+        )
+        session = f"{stamp}_{idx:02d}_{_safe_tag(harness)}_{_safe_tag(model)}"
         cmd = [
             "uv",
             "run",
@@ -171,7 +220,9 @@ def main() -> None:
             "--session",
             session,
             "--harness",
-            args.harness,
+            harness,
+            "--backend",
+            args.backend,
             "--model",
             model,
             "--thinking",
@@ -185,6 +236,8 @@ def main() -> None:
             "--max-rounds",
             str(args.max_rounds),
         ]
+        if args.backend == "modal":
+            cmd.extend(["--modal-gpu", args.modal_gpu, "--modal-cpu", str(args.modal_cpu)])
         if args.backup_dir:
             cmd.extend(["--backup-dir", args.backup_dir])
 
@@ -192,20 +245,47 @@ def main() -> None:
         res = subprocess.run(cmd, cwd=REPO_ROOT, check=False)
         wall_s = time.monotonic() - t0
         if res.returncode != 0:
-            print(f"[{idx}/{len(args.models)}] WARNING: {model} exited with rc={res.returncode}", flush=True)
+            print(
+                f"[wave {wave_idx}/{len(waves)} | {idx}/{total_jobs}] WARNING: {harness}/{model} exited rc={res.returncode}",
+                flush=True,
+            )
 
         trace_dir = next((p for p in traces_root.glob(f"*_{session}") if p.is_dir()), None)
         entry = _extract_entry(model, res.returncode, wall_s, trace_dir)
-        entry["harness"] = args.harness
-        manifest["results"].append(entry)
-        _write_manifest(manifest_path, manifest)
+        entry["harness"] = harness
+        entry["backend"] = args.backend
+        entry["wave"] = wave_idx
+        entry["job_index"] = idx
+
+        with manifest_lock:
+            manifest["results"].append(entry)
+            manifest["results"].sort(key=lambda r: int(r.get("job_index") or 0))
+            _write_manifest(manifest_path, manifest)
 
         print(
-            f"[{idx}/{len(args.models)}] Finished {model}: trace={entry['trace_name']} "
-            f"verified_elo={entry['verified_elo']} runs={entry['runs_count']} "
+            f"[wave {wave_idx}/{len(waves)} | {idx}/{total_jobs}] Finished {harness} / {model}: "
+            f"trace={entry['trace_name']} verified_elo={entry['verified_elo']} runs={entry['runs_count']} "
             f"audit={entry['audit_passed']} stop={entry['stop_reason']}",
             flush=True,
         )
+        return entry
+
+    for wave_idx, wave_jobs in enumerate(waves, start=1):
+        print(
+            f"\n=== Wave {wave_idx}/{len(waves)} ({len(wave_jobs)} job(s), workers={args.workers}) ===",
+            flush=True,
+        )
+        wave_entries: list[dict] = []
+        if args.workers == 1 or len(wave_jobs) == 1:
+            for idx, harness, model in wave_jobs:
+                wave_entries.append(_run_job(wave_idx, idx, harness, model))
+        else:
+            with ThreadPoolExecutor(max_workers=min(args.workers, len(wave_jobs))) as pool:
+                futs = [pool.submit(_run_job, wave_idx, idx, harness, model) for idx, harness, model in wave_jobs]
+                for fut in as_completed(futs):
+                    wave_entries.append(fut.result())
+        wave_entries.sort(key=lambda r: int(r.get("job_index") or 0))
+        _print_scoreboard(wave_entries, title=f"Wave {wave_idx}/{len(waves)} Scoreboard")
 
     manifest["status"] = "completed"
     manifest["finished_at_utc"] = datetime.now(timezone.utc).isoformat()

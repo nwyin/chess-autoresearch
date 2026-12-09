@@ -1,10 +1,11 @@
-"""Starter PPO self-play trainer for 8x8 Standard Chess on MLX."""
+"""Starter PPO self-play trainer for 8x8 Standard Chess on PyTorch."""
 
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -12,17 +13,17 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-import mlx.core as mx
-import mlx.nn as nn
-import mlx.optimizers as optim
 import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
 
 from engine.env import (
     STATUS_BLACK_WIN,
     STATUS_WHITE_WIN,
     BatchEnv,
 )
-from model import PolicyNet, count_params, save_weights
+from model import PolicyNet, count_params, get_device, save_weights
 
 MAX_TRAIN_SECONDS = float(os.environ.get("CHESS_AR_INNER_SECONDS", "900"))
 assert MAX_TRAIN_SECONDS > 0, f"Invalid CHESS_AR_INNER_SECONDS={MAX_TRAIN_SECONDS}"
@@ -39,11 +40,12 @@ class ValueNet(nn.Module):
         self.fc1 = nn.Linear(channels, 64)
         self.fc2 = nn.Linear(64, 1)
 
-    def __call__(self, x: mx.array) -> mx.array:
-        h = nn.relu(self.c1(x))
-        h = nn.relu(self.c2(h))
-        h = h.mean(axis=(1, 2))
-        h = nn.relu(self.fc1(h))
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = x.permute(0, 3, 1, 2).contiguous()
+        h = F.relu(self.c1(h))
+        h = F.relu(self.c2(h))
+        h = h.mean(dim=(2, 3))
+        h = F.relu(self.fc1(h))
         return self.fc2(h).squeeze(-1)
 
 
@@ -54,7 +56,14 @@ def _obs_material_balance(obs_batch: np.ndarray) -> np.ndarray:
     return (own - opp) @ PIECE_MAT_WEIGHTS
 
 
-def _git_meta(repo_root: Path, run_dir: Path) -> dict:
+def _device_label(device: torch.device) -> str:
+    if device.type == "cuda":
+        idx = device.index if device.index is not None else 0
+        return f"{device} ({torch.cuda.get_device_name(idx)})"
+    return str(device)
+
+
+def _git_meta(repo_root: Path, run_dir: Path, device: torch.device) -> dict:
     def run_git(*args: str) -> str:
         res = subprocess.run(
             ["git", *args], cwd=repo_root, capture_output=True, text=True, check=False
@@ -75,7 +84,7 @@ def _git_meta(repo_root: Path, run_dir: Path) -> dict:
         "model_sha256": hashlib.sha256((repo_root / "model.py").read_bytes()).hexdigest(),
         "git_branch": branch,
         "dirty": dirty,
-        "device": str(mx.default_device()),
+        "device": _device_label(device),
         "train_seconds_cap": MAX_TRAIN_SECONDS,
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
     }
@@ -111,61 +120,41 @@ def main() -> None:
     if args.tag is not None:
         cfg["tag"] = args.tag
 
+    device = get_device()
     run_dir = Path(args.run_dir) if args.run_dir else _make_run_dir(repo_root / "runs", cfg["tag"])
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "config.json").write_text(json.dumps(cfg, indent=2) + "\n")
-    (run_dir / "git_meta.json").write_text(json.dumps(_git_meta(repo_root, run_dir), indent=2) + "\n")
+    (run_dir / "git_meta.json").write_text(
+        json.dumps(_git_meta(repo_root, run_dir, device), indent=2) + "\n"
+    )
     shutil.copy2(repo_root / "model.py", run_dir / "model.py")
 
-    mx.random.seed(int(cfg["seed"]))
-    rng = np.random.default_rng(int(cfg["seed"]))
+    seed = int(cfg["seed"])
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+    rng = np.random.default_rng(seed)
 
-    policy = PolicyNet(channels=int(cfg["channels"]), num_blocks=int(cfg["num_blocks"]))
-    critic = ValueNet(channels=48)
-    mx.eval(policy.parameters(), critic.parameters())
+    policy = PolicyNet(channels=int(cfg["channels"]), num_blocks=int(cfg["num_blocks"])).to(device)
+    critic = ValueNet(channels=48).to(device)
     param_count = count_params(policy)
-    print(f"run_dir={run_dir} device={mx.default_device()} policy_params={param_count:,}")
+    print(f"run_dir={run_dir} device={_device_label(device)} policy_params={param_count:,}")
 
-    opt_p = optim.Adam(learning_rate=float(cfg["lr"]))
-    opt_v = optim.Adam(learning_rate=float(cfg["lr"]) * 2.0)
+    opt_p = torch.optim.Adam(policy.parameters(), lr=float(cfg["lr"]))
+    opt_v = torch.optim.Adam(critic.parameters(), lr=float(cfg["lr"]) * 2.0)
 
-    def policy_loss_fn(
-        model: PolicyNet,
-        obs: mx.array,
-        mask: mx.array,
-        act: mx.array,
-        old_logp: mx.array,
-        adv: mx.array,
-    ):
-        logits = model(obs)
-        masked = mx.where(mask, logits, -1e9)
-        log_probs = masked - mx.logsumexp(masked, axis=-1, keepdims=True)
-        probs = mx.exp(log_probs)
-        new_logp = mx.take_along_axis(log_probs, act[:, None], axis=-1).squeeze(-1)
-        ratio = mx.exp(new_logp - old_logp)
-        clip_r = mx.clip(ratio, 1.0 - float(cfg["ppo_clip"]), 1.0 + float(cfg["ppo_clip"]))
-        surr = -mx.minimum(ratio * adv, clip_r * adv).mean()
-        entropy = -(probs * mx.where(mask, log_probs, 0.0)).sum(axis=-1).mean()
-        return surr - float(cfg["ent_coef"]) * entropy, (surr, entropy)
-
-    def value_loss_fn(vmodel: ValueNet, obs: mx.array, ret: mx.array):
-        pred = vmodel(obs)
-        return float(cfg["vf_coef"]) * nn.losses.mse_loss(pred, ret)
-
-    p_vg = nn.value_and_grad(policy, policy_loss_fn)
-    v_vg = nn.value_and_grad(critic, value_loss_fn)
-
-    def sample_step(obs_mx: mx.array, mask_mx: mx.array):
-        logits = policy(obs_mx)
-        masked = mx.where(mask_mx, logits, -1e9)
-        log_probs = masked - mx.logsumexp(masked, axis=-1, keepdims=True)
-        act = mx.random.categorical(masked)
-        logp = mx.take_along_axis(log_probs, act[:, None], axis=-1).squeeze(-1)
-        val = critic(obs_mx)
-        return act, logp, val
+    def sample_step(obs_t: torch.Tensor, mask_t: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        with torch.no_grad():
+            logits = policy(obs_t)
+            masked = logits.masked_fill(~mask_t, -1e9)
+            log_probs = F.log_softmax(masked, dim=-1)
+            act = torch.distributions.Categorical(logits=masked).sample()
+            logp = log_probs.gather(-1, act.unsqueeze(-1)).squeeze(-1)
+            val = critic(obs_t)
+            return act, logp, val
 
     B = int(cfg["batch_size"])
-    env = BatchEnv(batch_size=B, max_ply=int(cfg["max_ply"]), seed=int(cfg["seed"]))
+    env = BatchEnv(batch_size=B, max_ply=int(cfg["max_ply"]), seed=seed)
 
     # Stagger initial plies across slots so episodes complete continuously
     stagger_slots = np.arange(B) % 48
@@ -195,12 +184,18 @@ def main() -> None:
     wins_vs_rand = 0
     games_vs_rand = 0
 
+    ppo_clip = float(cfg["ppo_clip"])
+    ent_coef = float(cfg["ent_coef"])
+    vf_coef = float(cfg["vf_coef"])
+
     try:
         while not time_expired():
             buf_obs, buf_mask, buf_act, buf_logp, buf_val, buf_ret = [], [], [], [], [], []
             ep_plies = []
             ep_outcomes = {"w": 0, "b": 0, "d": 0}
 
+            policy.eval()
+            critic.eval()
             while len(buf_obs) < int(cfg["min_transitions"]) and not time_expired():
                 obs_np, mask_np, stm_np, _ = env.observe()
                 need_learner = is_selfplay | (stm_np == learner_seat)
@@ -209,14 +204,13 @@ def main() -> None:
                 exec_act = np.zeros((B,), dtype=np.int32)
                 if np.any(need_learner):
                     l_idx = np.flatnonzero(need_learner)
-                    obs_mx = mx.array(obs_np[l_idx])
-                    mask_mx = mx.array(mask_np[l_idx].astype(bool))
-                    act_mx, logp_mx, val_mx = sample_step(obs_mx, mask_mx)
-                    mx.eval(act_mx, logp_mx, val_mx)
+                    obs_t = torch.from_numpy(obs_np[l_idx]).to(device)
+                    mask_t = torch.from_numpy(mask_np[l_idx].astype(bool)).to(device)
+                    act_t, logp_t, val_t = sample_step(obs_t, mask_t)
 
-                    act_l = np.asarray(act_mx, dtype=np.int32)
-                    logp_l = np.asarray(logp_mx, dtype=np.float32)
-                    val_l = np.asarray(val_mx, dtype=np.float32)
+                    act_l = act_t.cpu().numpy().astype(np.int32)
+                    logp_l = logp_t.cpu().numpy().astype(np.float32)
+                    val_l = val_t.cpu().numpy().astype(np.float32)
                     mat_l = _obs_material_balance(obs_np[l_idx])
 
                     for pos, i in enumerate(l_idx):
@@ -302,7 +296,7 @@ def main() -> None:
 
             obs_arr = np.asarray(buf_obs, dtype=np.float32)
             mask_arr = np.asarray(buf_mask, dtype=bool)
-            act_arr = np.asarray(buf_act, dtype=np.int32)
+            act_arr = np.asarray(buf_act, dtype=np.int64)
             logp_arr = np.asarray(buf_logp, dtype=np.float32)
             val_arr = np.asarray(buf_val, dtype=np.float32)
             ret_arr = np.asarray(buf_ret, dtype=np.float32)
@@ -312,37 +306,63 @@ def main() -> None:
             if adv_std > 1e-6:
                 adv_arr = (adv_arr - float(np.mean(adv_arr))) / (adv_std + 1e-8)
 
+            obs_dev = torch.from_numpy(obs_arr).to(device)
+            mask_dev = torch.from_numpy(mask_arr).to(device)
+            act_dev = torch.from_numpy(act_arr).to(device)
+            logp_dev = torch.from_numpy(logp_arr).to(device)
+            adv_dev = torch.from_numpy(adv_arr).to(device)
+            ret_dev = torch.from_numpy(ret_arr).to(device)
+
             n_samples = obs_arr.shape[0]
             mb_size = min(int(cfg["minibatch_size"]), n_samples)
             losses, entropies, vlosses = [], [], []
 
+            policy.train()
+            critic.train()
             for _ in range(int(cfg["ppo_epochs"])):
                 if time_expired():
                     break
-                perm = rng.permutation(n_samples)
+                perm = torch.from_numpy(rng.permutation(n_samples)).to(device)
                 for start in range(0, n_samples - mb_size + 1, mb_size):
                     if time_expired():
                         break
                     idx = perm[start : start + mb_size]
-                    o_mb = mx.array(obs_arr[idx])
-                    m_mb = mx.array(mask_arr[idx])
-                    a_mb = mx.array(act_arr[idx])
-                    lp_mb = mx.array(logp_arr[idx])
-                    adv_mb = mx.array(adv_arr[idx])
-                    ret_mb = mx.array(ret_arr[idx])
+                    o_mb = obs_dev[idx]
+                    m_mb = mask_dev[idx]
+                    a_mb = act_dev[idx]
+                    lp_mb = logp_dev[idx]
+                    adv_mb = adv_dev[idx]
+                    ret_mb = ret_dev[idx]
 
-                    (loss_p, (surr, ent)), grads_p = p_vg(policy, o_mb, m_mb, a_mb, lp_mb, adv_mb)
-                    opt_p.update(policy, grads_p)
+                    logits = policy(o_mb)
+                    masked = logits.masked_fill(~m_mb, -1e9)
+                    log_probs = F.log_softmax(masked, dim=-1)
+                    probs = log_probs.exp()
+                    new_logp = log_probs.gather(-1, a_mb.unsqueeze(-1)).squeeze(-1)
+                    ratio = torch.exp(new_logp - lp_mb)
+                    clip_r = torch.clamp(ratio, 1.0 - ppo_clip, 1.0 + ppo_clip)
+                    surr = -torch.minimum(ratio * adv_mb, clip_r * adv_mb).mean()
+                    entropy = -(probs * torch.where(m_mb, log_probs, torch.zeros_like(log_probs))).sum(dim=-1).mean()
+                    loss_p = surr - ent_coef * entropy
 
-                    loss_v, grads_v = v_vg(critic, o_mb, ret_mb)
-                    opt_v.update(critic, grads_v)
+                    opt_p.zero_grad(set_to_none=True)
+                    loss_p.backward()
+                    opt_p.step()
 
-                    mx.eval(policy.parameters(), critic.parameters(), opt_p.state, opt_v.state, loss_p, loss_v, ent)
-                    assert np.isfinite(float(loss_p.item())), "Non-finite policy loss"
-                    assert np.isfinite(float(loss_v.item())), "Non-finite value loss"
-                    losses.append(float(loss_p.item()))
-                    entropies.append(float(ent.item()))
-                    vlosses.append(float(loss_v.item()))
+                    pred = critic(o_mb)
+                    loss_v = vf_coef * F.mse_loss(pred, ret_mb)
+                    opt_v.zero_grad(set_to_none=True)
+                    loss_v.backward()
+                    opt_v.step()
+
+                    lp_val = float(loss_p.item())
+                    lv_val = float(loss_v.item())
+                    ent_val = float(entropy.item())
+                    assert math.isfinite(lp_val), "Non-finite policy loss"
+                    assert math.isfinite(lv_val), "Non-finite value loss"
+                    losses.append(lp_val)
+                    entropies.append(ent_val)
+                    vlosses.append(lv_val)
 
             if not losses:
                 break

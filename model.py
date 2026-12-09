@@ -2,25 +2,39 @@
 
 from __future__ import annotations
 
-import mlx.core as mx
-import mlx.nn as nn
-import mlx.utils
+import os
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from safetensors.torch import load_file, save_file
 
 from engine.env import NUM_ACTIONS
+
+
+def get_device() -> torch.device:
+    override = os.environ.get("CHESS_AR_DEVICE")
+    if override:
+        return torch.device(override)
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
 
 
 class ResBlock(nn.Module):
     def __init__(self, channels: int):
         super().__init__()
         self.conv1 = nn.Conv2d(channels, channels, kernel_size=3, padding=1, bias=False)
-        self.norm1 = nn.LayerNorm(channels)
+        self.norm1 = nn.GroupNorm(1, channels)
         self.conv2 = nn.Conv2d(channels, channels, kernel_size=3, padding=1, bias=False)
-        self.norm2 = nn.LayerNorm(channels)
+        self.norm2 = nn.GroupNorm(1, channels)
 
-    def __call__(self, x: mx.array) -> mx.array:
-        h = nn.relu(self.norm1(self.conv1(x)))
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = F.relu(self.norm1(self.conv1(x)))
         h = self.norm2(self.conv2(h))
-        return nn.relu(x + h)
+        return F.relu(x + h)
 
 
 class PolicyNet(nn.Module):
@@ -29,26 +43,28 @@ class PolicyNet(nn.Module):
     def __init__(self, in_channels: int = 19, channels: int = 48, num_blocks: int = 2):
         super().__init__()
         self.stem = nn.Conv2d(in_channels, channels, kernel_size=3, padding=1, bias=False)
-        self.stem_norm = nn.LayerNorm(channels)
-        self.blocks = [ResBlock(channels) for _ in range(num_blocks)]
+        self.stem_norm = nn.GroupNorm(1, channels)
+        self.blocks = nn.ModuleList([ResBlock(channels) for _ in range(num_blocks)])
         self.head_conv = nn.Conv2d(channels, 73, kernel_size=1)
 
-    def __call__(self, x: mx.array) -> mx.array:
-        h = nn.relu(self.stem_norm(self.stem(x)))
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = x.permute(0, 3, 1, 2).contiguous()
+        h = F.relu(self.stem_norm(self.stem(h)))
         for block in self.blocks:
             h = block(h)
-        return self.head_conv(h).reshape(x.shape[0], NUM_ACTIONS)
+        logits = self.head_conv(h)
+        return logits.permute(0, 2, 3, 1).reshape(x.shape[0], NUM_ACTIONS)
 
 
 def count_params(model: nn.Module) -> int:
-    return sum(int(v.size) for _, v in mlx.utils.tree_flatten(model.parameters()))
+    return sum(int(p.numel()) for p in model.parameters())
 
 
 def save_weights(model: nn.Module, path: str) -> None:
-    flat = dict(mlx.utils.tree_flatten(model.parameters()))
-    mx.save_safetensors(path, flat)
+    tensors = {k: v.detach().cpu().contiguous() for k, v in model.state_dict().items()}
+    save_file(tensors, path)
 
 
-def load_weights(model: nn.Module, path: str) -> None:
-    weights = mx.load(path)
-    model.load_weights(list(weights.items()))
+def load_weights(model: nn.Module, path: str, device: torch.device | str | None = None) -> None:
+    state = load_file(path, device=str(device or "cpu"))
+    model.load_state_dict(state)

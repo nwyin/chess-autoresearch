@@ -1,4 +1,4 @@
-"""Live end-to-end verification for 8x8 rules, AB/Stockfish, Elo ladder, MLX train/eval, and trace backup."""
+"""Live end-to-end verification for 8x8 rules, AB/Stockfish, Elo ladder, PyTorch train/eval, Modal CLI, and trace backup."""
 
 from __future__ import annotations
 
@@ -241,6 +241,22 @@ def verify_elo_ladder() -> None:
         check=False,
     )
     assert sweep_help.returncode == 0, f"run_sweep.py --help failed: {sweep_help.stderr}"
+    modal_help = subprocess.run(
+        ["uv", "run", "python", "scripts/modal_run.py", "--help"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert modal_help.returncode == 0, f"modal_run.py --help failed: {modal_help.stderr}"
+    local_par_chk = subprocess.run(
+        ["uv", "run", "python", "scripts/run_sweep.py", "--backend", "local", "--workers", "2"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert local_par_chk.returncode != 0, "run_sweep.py should reject --backend local --workers 2"
     eval_split_chk = subprocess.run(
         [
             "uv",
@@ -287,7 +303,7 @@ def verify_elo_ladder() -> None:
     print("[PASS] 900s hard cap, self-play-only, opening-split, freehand/harness, dashboard, and HF CLI checks")
 
 
-def verify_mlx_smoke_and_trace() -> None:
+def verify_torch_smoke_and_trace() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
         run_dir = tmp_path / "smoke_run"
@@ -313,7 +329,7 @@ def verify_mlx_smoke_and_trace() -> None:
         rand_score = rand_res["score"]
         greedy_score = ev["results"]["greedy-1ply"]["score"]
         print(
-            f"[PASS] 60s MLX train + full ladder eval: elo={ev['elo']:.1f} (SE={ev['elo_se']:.1f}) "
+            f"[PASS] 60s PyTorch train + full ladder eval: elo={ev['elo']:.1f} (SE={ev['elo_se']:.1f}) "
             f"vs_random={rand_score:.2f} (W/D/L={rand_res['wins']}/{rand_res['draws']}/{rand_res['losses']}) "
             f"vs_greedy={greedy_score:.2f}"
         )
@@ -351,7 +367,7 @@ def main() -> None:
     verify_alpha_beta()
     verify_stockfish()
     verify_elo_ladder()
-    verify_mlx_smoke_and_trace()
+    verify_torch_smoke_and_trace()
     print("ALL VERIFICATION CHECKS PASSED")
 
 

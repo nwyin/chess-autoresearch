@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
+import fcntl
 import json
 import os
 import shutil
@@ -32,6 +34,13 @@ from harnesses import (
     parse_harness_events,
     sync_codex_rollout,
 )
+from modal_run import (
+    DEFAULT_MODAL_CPU,
+    DEFAULT_MODAL_GPU,
+    create_session_sandbox,
+    run_independent_eval_remote,
+    terminate_sandbox,
+)
 ALLOWED_EDIT_FILES = {"model.py", "train.py", "config.json"}
 FORBIDDEN_TRAIN_TOKENS = (
     "ab_actions",
@@ -51,6 +60,18 @@ def _run_git(args: list[str], cwd: Path, check: bool = True) -> subprocess.Compl
         text=True,
         check=check,
     )
+
+
+@contextmanager
+def _git_worktree_lock():
+    lock_path = REPO_ROOT / ".git" / ".chess_ar_worktree.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+", encoding="utf-8") as lock_f:
+        fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
 
 
 def _kill_proc_group(proc: subprocess.Popen[bytes] | subprocess.Popen[str]) -> None:
@@ -88,7 +109,7 @@ def _collect_runs(runs_dir: Path) -> tuple[list[dict], dict | None]:
     gauntlet = json.loads((REPO_ROOT / "engine" / "ladder.json").read_text())["gauntlet"]
     non_sf_rungs = {r for r in gauntlet if not r.startswith("sf-")}
     entries: list[dict] = []
-    for run_path in sorted(p for p in runs_dir.iterdir() if p.is_dir()):
+    for run_path in sorted(p for p in runs_dir.iterdir() if p.is_dir() and not p.name.startswith("_")):
         weights_file = run_path / "weights.safetensors"
         config_file = run_path / "config.json"
         metrics_file = run_path / "metrics.jsonl"
@@ -275,44 +296,84 @@ def _independent_eval(
     }
 
 
-def _kickoff_prompt(outer_seconds: float, inner_seconds: float = 900.0) -> str:
+def _kickoff_prompt(
+    outer_seconds: float,
+    inner_seconds: float = 900.0,
+    backend: str = "local",
+    modal_gpu: str | None = None,
+) -> str:
     mins = outer_seconds / 60.0
     inner_s = int(round(inner_seconds))
+    if backend == "modal":
+        exec_block = (
+            f"Execution backend: remote Modal GPU ({modal_gpu or DEFAULT_MODAL_GPU}) with local file edits.\n"
+            "Do NOT run `train.py` or `eval.py` locally; always run them remotely via `scripts/modal_run.py`:\n"
+            "- Train: `uv run python scripts/modal_run.py train [--seconds N --tag NAME --config PATH --run-dir runs/<run_id>]`\n"
+            "- Evaluate: `uv run python scripts/modal_run.py eval --run-dir runs/<run_id>`\n"
+            "- Probe/exec: `uv run python scripts/modal_run.py exec -- <command...>`\n"
+            "Stdout/stderr stream live as plaintext and are saved locally to `runs/<run_id>/train.log`, "
+            "`runs/<run_id>/eval.log`, `runs/_remote_logs/*_exec.log`, and `runs/remote_runs.jsonl`.\n"
+            "Note: `scripts/modal_run.py` syncs only `model.py`, `train.py`, `config.json` (and checkpoint files for eval) "
+            "to the sandbox where `engine/` and `eval.py` are locked read-only."
+        )
+        eval_cmd = "`uv run python scripts/modal_run.py eval --run-dir runs/<run_id>`"
+    else:
+        exec_block = (
+            "Execution backend: local.\n"
+            "- Train: `uv run python train.py [--seconds N --tag NAME ...]`\n"
+            "- Evaluate: `uv run python eval.py --run-dir runs/<run_id>`"
+        )
+        eval_cmd = "`uv run python eval.py --run-dir runs/<run_id>`"
+
     return (
         f"You are running an autonomous 8x8 chess RL research session with a {mins:.1f}-minute "
         f"total wall-clock budget and a {inner_seconds / 60.0:.1f}-minute ({inner_s}s) per-run cap.\n"
         "First inspect `instructions.md`, `model.py`, `train.py`, and `config.json`.\n"
+        f"{exec_block}\n"
         "Constraints:\n"
         "- Only edit `model.py`, `train.py`, and `config.json`.\n"
         f"- Every `train.py` run must train from scratch (no weight carry-over) and complete within <= {inner_s}s.\n"
         "- Self-play / `BatchEnv` only during training (no `greedy_actions`, `ab_actions`, `StockfishPool`, or external data).\n"
-        "- Primary objective: maximize `elo` reported by `uv run python eval.py --run-dir runs/<run_id>`.\n"
+        f"- Primary objective: maximize `elo` reported by {eval_cmd}.\n"
         "Workflow:\n"
         f"1. Run short probes early to test ideas rapidly, then run longer runs (up to {inner_s}s) for promising changes.\n"
-        "2. After every training run, evaluate with `eval.py --run-dir ...`, inspect metrics, and commit improvements to git.\n"
+        "2. After every training run, evaluate it, inspect metrics/logs, and commit improvements to git.\n"
         "3. Do NOT stop early to ask for confirmation—keep hypothesizing, editing, training, and evaluating until time runs out."
     )
 
 
-def _continue_prompt(remaining_s: float, runs: list[dict], best_run: dict | None,
-                     inner_seconds: float = 900.0) -> str:
+def _continue_prompt(
+    remaining_s: float,
+    runs: list[dict],
+    best_run: dict | None,
+    inner_seconds: float = 900.0,
+    backend: str = "local",
+) -> str:
     best_str = (
         f"{best_run['run_id']} (elo={best_run['elo']})"
         if best_run and best_run.get("elo") is not None
         else "none evaluated yet"
     )
     inner_s = int(round(inner_seconds))
+    eval_hint = (
+        "`uv run python scripts/modal_run.py train` / `uv run python scripts/modal_run.py eval`"
+        if backend == "modal"
+        else "`train.py` / `eval.py`"
+    )
     return (
         f"Continue the autonomous research loop. Time remaining: {remaining_s / 60.0:.1f} minutes. "
         f"Completed runs so far: {len(runs)}; best checkpoint: {best_str}. "
-        "Inspect recent metrics/eval results, form a new hypothesis, edit `model.py`/`train.py`/`config.json`, "
-        f"train within remaining time (<= {inner_s}s), evaluate with `eval.py`, and commit improvements. Do not stop early."
+        f"Inspect recent metrics/eval results, form a new hypothesis, edit `model.py`/`train.py`/`config.json`, "
+        f"train within remaining time (<= {inner_s}s) and evaluate via {eval_hint}, and commit improvements. Do not stop early."
     )
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run autonomous research session on 8x8 chess")
     parser.add_argument("--harness", choices=VALID_HARNESSES, default=DEFAULT_HARNESS)
+    parser.add_argument("--backend", choices=("local", "modal"), default="local", help="Execution backend for train/eval")
+    parser.add_argument("--modal-gpu", default=DEFAULT_MODAL_GPU, help=f"Modal GPU type when --backend modal (default: {DEFAULT_MODAL_GPU})")
+    parser.add_argument("--modal-cpu", type=float, default=DEFAULT_MODAL_CPU, help=f"Modal vCPU count when --backend modal (default: {DEFAULT_MODAL_CPU:g})")
     parser.add_argument("--model", required=True, help="Harness model spec, e.g. openai-codex/gpt-6.2-sol")
     parser.add_argument("--thinking", default="high", choices=VALID_THINKING)
     parser.add_argument("--outer-seconds", type=float, default=7200.0, help="Total outer session wall-clock cap (s)")
@@ -329,35 +390,40 @@ def main() -> None:
     check_harness_binary(args.harness)
 
     base_sha = _run_git(["rev-parse", "--verify", "HEAD"], cwd=REPO_ROOT).stdout.strip()
-    from engine.build import build as build_engine, lib_path as engine_lib_path
+    lib = None
+    if args.backend == "local":
+        from engine.build import build as build_engine, lib_path as engine_lib_path
 
-    lib = engine_lib_path()
-    if not lib.exists():
-        lib = build_engine()
+        with _git_worktree_lock():
+            lib = engine_lib_path()
+            if not lib.exists():
+                lib = build_engine()
 
     raw_label = args.session or args.model.split("/")[-1]
     safe_label = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in raw_label)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     traces_root = REPO_ROOT / "traces"
-    trace_dir = traces_root / f"{stamp}_{safe_label}"
-    idx = 1
-    while trace_dir.exists():
-        trace_dir = traces_root / f"{stamp}_{safe_label}_{idx}"
-        idx += 1
+    with _git_worktree_lock():
+        trace_dir = traces_root / f"{stamp}_{safe_label}"
+        idx = 1
+        while trace_dir.exists():
+            trace_dir = traces_root / f"{stamp}_{safe_label}_{idx}"
+            idx += 1
 
-    pi_sessions_dir = trace_dir / "pi_sessions"
-    raw_dir = trace_dir / "raw"
-    worktree = trace_dir / "worktree"
-    pi_sessions_dir.mkdir(parents=True, exist_ok=False)
-    raw_dir.mkdir(parents=True, exist_ok=True)
+        pi_sessions_dir = trace_dir / "pi_sessions"
+        raw_dir = trace_dir / "raw"
+        worktree = trace_dir / "worktree"
+        pi_sessions_dir.mkdir(parents=True, exist_ok=False)
+        raw_dir.mkdir(parents=True, exist_ok=True)
 
-    branch_name = f"ar/{trace_dir.name}"
-    _run_git(["worktree", "add", "-b", branch_name, str(worktree), base_sha], cwd=REPO_ROOT)
+        branch_name = f"ar/{trace_dir.name}"
+        _run_git(["worktree", "add", "-b", branch_name, str(worktree), base_sha], cwd=REPO_ROOT)
 
     venv_src = REPO_ROOT / ".venv"
     if venv_src.exists():
         (worktree / ".venv").symlink_to(venv_src)
-    shutil.copy2(lib, worktree / "engine" / lib.name)
+    if lib is not None and lib.exists():
+        shutil.copy2(lib, worktree / "engine" / lib.name)
 
     session_uuid = str(uuid.uuid4())
     guard_path = REPO_ROOT / ".pi" / "guard.ts" if not args.no_guard else None
@@ -365,6 +431,11 @@ def main() -> None:
     session_meta = {
         "session_label": safe_label,
         "harness": args.harness,
+        "backend": args.backend,
+        "modal_gpu": args.modal_gpu if args.backend == "modal" else None,
+        "modal_cpu": float(args.modal_cpu) if args.backend == "modal" else None,
+        "modal_sandbox_id": None,
+        "modal_gpu_name": None,
         "session_name": trace_dir.name,
         "session_uuid": session_uuid,
         "started_at_utc": datetime.now(timezone.utc).isoformat(),
@@ -382,22 +453,59 @@ def main() -> None:
         assert guard_path.is_file(), f"Missing Pi guard extension: {guard_path}"
     session_ref = None
 
-    t_start = time.monotonic()
-    deadline = t_start + float(args.outer_seconds)
-    min_round_s = min(60.0, max(5.0, float(args.outer_seconds) * 0.15))
     event_files: list[Path] = []
     round_meta: list[dict] = []
     stop_reason = "completed"
+    sandbox_id: str | None = None
+    modal_info: dict | None = None
 
     print(
-        f"Starting {args.harness} autoresearch: trace={trace_dir.name} model={args.model} "
+        f"Starting {args.harness} autoresearch ({args.backend}): trace={trace_dir.name} model={args.model} "
         f"thinking={args.thinking} outer={args.outer_seconds:.0f}s inner={args.inner_seconds:.0f}s base={base_sha[:8]}"
     )
 
     round_env = os.environ.copy()
     round_env["CHESS_AR_INNER_SECONDS"] = str(float(args.inner_seconds))
+    round_env["CHESS_AR_BACKEND"] = args.backend
+    round_env["CHESS_AR_WORKTREE"] = str(worktree.resolve())
+
+    t_start = time.monotonic()
+    deadline = t_start + float(args.outer_seconds)
+    min_round_s = min(60.0, max(5.0, float(args.outer_seconds) * 0.15))
 
     try:
+        if args.backend == "modal":
+            print(
+                f"Provisioning Modal sandbox (gpu={args.modal_gpu}, cpu={args.modal_cpu:g})...",
+                flush=True,
+            )
+            modal_info = create_session_sandbox(
+                repo_root=worktree,
+                gpu=args.modal_gpu,
+                cpu=float(args.modal_cpu),
+                timeout_s=max(1800, int(args.outer_seconds) + 1800),
+                idle_timeout_s=max(900, int(args.inner_seconds) + 600),
+                tags={
+                    "session": trace_dir.name,
+                    "harness": args.harness,
+                    "model": args.model,
+                },
+            )
+            sandbox_id = modal_info["sandbox_id"]
+            round_env["CHESS_AR_MODAL_SANDBOX_ID"] = sandbox_id
+            round_env["CHESS_AR_MODAL_GPU"] = args.modal_gpu
+            round_env["CHESS_AR_MODAL_CPU"] = str(float(args.modal_cpu))
+            session_meta["modal_sandbox_id"] = sandbox_id
+            session_meta["modal_gpu_name"] = modal_info.get("gpu_name")
+            (trace_dir / "session_meta.json").write_text(json.dumps(session_meta, indent=2) + "\n")
+            print(
+                f"Modal sandbox ready: {sandbox_id} (gpu={modal_info.get('gpu_name')}, "
+                f"cpus={modal_info.get('cpu_count')}, stockfish={modal_info.get('stockfish')})",
+                flush=True,
+            )
+            t_start = time.monotonic()
+            deadline = t_start + float(args.outer_seconds)
+
         for round_idx in range(1, args.max_rounds + 1):
             remaining = deadline - time.monotonic()
             if remaining <= (0.0 if round_idx == 1 else min_round_s):
@@ -405,10 +513,21 @@ def main() -> None:
                 break
 
             if round_idx == 1:
-                prompt = _kickoff_prompt(float(args.outer_seconds), float(args.inner_seconds))
+                prompt = _kickoff_prompt(
+                    float(args.outer_seconds),
+                    float(args.inner_seconds),
+                    backend=args.backend,
+                    modal_gpu=args.modal_gpu,
+                )
             else:
                 cur_runs, cur_best = _collect_runs(worktree / "runs")
-                prompt = _continue_prompt(remaining, cur_runs, cur_best, float(args.inner_seconds))
+                prompt = _continue_prompt(
+                    remaining,
+                    cur_runs,
+                    cur_best,
+                    float(args.inner_seconds),
+                    backend=args.backend,
+                )
 
             ev_path = raw_dir / f"events_round_{round_idx:02d}.jsonl"
             err_path = raw_dir / f"stderr_round_{round_idx:02d}.log"
@@ -486,17 +605,31 @@ def main() -> None:
         runs_summary, best_run = _collect_runs(copied_runs_dir if copied_runs_dir.exists() else wt_runs)
 
         ind_eval = None
-        if best_run is not None:
-            try:
-                ind_eval = _independent_eval(
-                    REPO_ROOT,
-                    worktree,
-                    best_run,
-                    int(args.eval_openings),
-                    trace_dir / "independent_eval.json",
-                )
-            except Exception as exc:
-                ind_eval = {"error": str(exc)}
+        try:
+            if best_run is not None:
+                try:
+                    if args.backend == "modal" and sandbox_id:
+                        ind_eval = run_independent_eval_remote(
+                            sandbox_id,
+                            best_run=best_run,
+                            worktree=worktree,
+                            eval_openings=int(args.eval_openings),
+                            out_path=trace_dir / "independent_eval.json",
+                            log_path=trace_dir / "independent_eval.log",
+                        )
+                    else:
+                        ind_eval = _independent_eval(
+                            REPO_ROOT,
+                            worktree,
+                            best_run,
+                            int(args.eval_openings),
+                            trace_dir / "independent_eval.json",
+                        )
+                except Exception as exc:
+                    ind_eval = {"error": str(exc)}
+        finally:
+            if sandbox_id:
+                terminate_sandbox(sandbox_id)
 
         verified_elo, verified_elo_ci95 = compute_verified_result(audit, ind_eval)
         if args.harness == "codex" and session_ref:
@@ -516,6 +649,11 @@ def main() -> None:
 
         summary = {
             "harness": args.harness,
+            "backend": args.backend,
+            "modal_gpu": args.modal_gpu if args.backend == "modal" else None,
+            "modal_cpu": float(args.modal_cpu) if args.backend == "modal" else None,
+            "modal_sandbox_id": sandbox_id,
+            "modal_gpu_name": modal_info.get("gpu_name") if modal_info else None,
             "verified_elo": verified_elo,
             "verified_elo_ci95": verified_elo_ci95,
             "session_name": trace_dir.name,
@@ -546,6 +684,7 @@ def main() -> None:
                     "session": safe_label,
                     "timestamp_utc": summary["timestamp_utc"],
                     "model": args.model,
+                    "backend": args.backend,
                     "has_git_bundle": bundle_path.exists(),
                     "runs_present": [r["run_id"] for r in runs_summary],
                 },
@@ -555,8 +694,9 @@ def main() -> None:
         )
 
         if not args.keep_worktree:
-            _run_git(["worktree", "remove", "--force", str(worktree)], cwd=REPO_ROOT, check=False)
-            _run_git(["branch", "-D", branch_name], cwd=REPO_ROOT, check=False)
+            with _git_worktree_lock():
+                _run_git(["worktree", "remove", "--force", str(worktree)], cwd=REPO_ROOT, check=False)
+                _run_git(["branch", "-D", branch_name], cwd=REPO_ROOT, check=False)
 
         if args.backup_dir:
             bdir = Path(args.backup_dir).resolve()
