@@ -1,0 +1,371 @@
+"""Round commands, normalized JSONL event streams and transcript exports."""
+from __future__ import annotations
+
+import copy
+import html
+import json
+import re
+import shutil
+import subprocess
+import threading
+from pathlib import Path
+
+VALID_HARNESSES = ("pi", "freehand", "codex", "claude")
+DEFAULT_HARNESS = "pi"
+
+
+def empty_usage() -> dict:
+    return dict(input=0, output=0, cacheRead=0, cacheWrite=0, reasoning=0,
+                totalTokens=0, cost_total=0.0, compaction_tokens=0, compaction_cost=0.0)
+
+
+def _round_key(path):
+    match = re.search(r"_round_(\d+)$", path.stem)
+    return (int(match[1]) if match else 0, str(path))
+
+
+def find_event_files(trace_dir: Path) -> list[Path]:
+    raw = trace_dir / "raw"
+    files = {}
+    for directory, pattern in ((trace_dir, "pi_events_round_*.jsonl"),
+                               (raw, "pi_events_round_*.jsonl"), (raw, "events_round_*.jsonl")):
+        for path in directory.glob(pattern):
+            if path.is_file():
+                files[path.name.removeprefix("pi_")] = path
+    return sorted(files.values(), key=_round_key)
+
+
+def _validate(harness):
+    if harness not in VALID_HARNESSES:
+        raise ValueError(f"Unknown harness: {harness}")
+
+
+def check_harness_binary(harness: str) -> str:
+    _validate(harness)
+    path = shutil.which(harness)
+    assert path, f"{harness} executable missing from PATH"
+    return path
+
+
+def build_round_command(harness, *, model, thinking, worktree, instructions_path, prompt,
+                        round_idx, session_uuid, session_ref, pi_sessions_dir, guard_path) -> tuple[list[str], bytes | None]:
+    _validate(harness)
+    if harness == "pi":
+        cmd = ["pi", "-p", "--mode", "json", "--session-dir", str(pi_sessions_dir),
+               "--session-id", session_uuid, "--no-extensions", "--no-mcp", "--no-skills",
+               "--no-prompt-templates", "--no-context-files", "--offline", "--tools",
+               "read,bash,edit,write", "--model", model, "--thinking", thinking,
+               "--append-system-prompt", str(instructions_path)]
+        if guard_path:
+            cmd.extend(["-e", str(guard_path)])
+        return cmd + ["--", prompt], None
+    first = round_idx == 1
+    if harness == "claude":
+        return (["claude", "-p", "--verbose", "--output-format", "stream-json",
+                 "--permission-mode", "bypassPermissions", "--model", model, "--effort", thinking,
+                 "--append-system-prompt-file", str(instructions_path),
+                 "--session-id" if first else "--resume", session_uuid, prompt], None)
+    body = prompt
+    if first:
+        body = Path(instructions_path).read_text(encoding="utf-8") + "\n\n" + prompt
+    if harness == "codex":
+        cmd = ["codex", "exec"]
+        if not first:
+            cmd.append("resume")
+        cmd.extend(["--json", "--ignore-user-config"])
+        if first:
+            cmd.extend(["--sandbox", "workspace-write"])
+            body = "You are a subagent. Don't run memo.\n\n" + body
+        cmd.extend(["-c", 'approval_policy="never"', "-c", f'model_reasoning_effort="{thinking}"',
+                    "-m", model])
+        cmd.extend(["-C", str(Path(worktree).resolve())] if first else [session_ref or "--last"])
+        cmd.append("-")
+    else:
+        cmd = ["freehand", "-p", "-", "--json", "--model", model, "--effort", thinking]
+        if not first:
+            cmd.extend(["--resume", session_ref] if session_ref else ["--continue"])
+    return cmd, body.encode("utf-8")
+
+
+def _tokens(raw, read_key, write_key, *, separate_cache=False):
+    counts = dict(input=raw.get("input_tokens", 0), output=raw.get("output_tokens", 0),
+                  cacheRead=raw.get(read_key, 0), cacheWrite=raw.get(write_key, 0),
+                  reasoning=raw.get("reasoning_output_tokens", 0))
+    counts["totalTokens"] = counts["input"] + counts["output"]
+    if separate_cache:
+        counts["totalTokens"] += counts["cacheRead"] + counts["cacheWrite"]
+    return counts
+
+
+def _blocks(content):
+    return [block for block in content if isinstance(block, dict)] if isinstance(content, list) else []
+
+
+def _error_text(value):
+    if isinstance(value, dict):
+        return str(value.get("message") or value)
+    return str(value)
+
+
+class _Trace:
+    def __init__(self, harness):
+        _validate(harness)
+        self.data = dict(harness=harness, rounds=0, assistant_turns=0, tool_calls={},
+                         total_tool_calls=0, guard_blocks=0, usage=empty_usage(), errors=[],
+                         current_activity=None, last_event_epoch=None, session_ref=None,
+                         usage_timeline=[])
+        self.consume = getattr(self, "_" + harness)
+        self.freehand_counts = {}
+        self.claude_assistant_usage = False
+        self.files = {}
+
+    def tool(self, name):
+        calls = self.data["tool_calls"]
+        calls[name] = calls.get(name, 0) + 1
+        self.data["total_tool_calls"] += 1
+
+    def record(self, counts):
+        usage = self.data["usage"]
+        for key, amount in counts.items():
+            usage[key] += amount
+        usage["cost_total"] = round(float(usage["cost_total"]), 6)
+        usage["compaction_cost"] = round(float(usage["compaction_cost"]), 6)
+        self.data["usage_timeline"].append(dict(epoch=self.data["last_event_epoch"],
+                                                total_tokens=usage["totalTokens"],
+                                                cost_usd=usage["cost_total"]))
+
+    def event(self, ev, mtime):
+        msg = ev.get("message")
+        stamp = msg.get("timestamp") if isinstance(msg, dict) else None
+        if stamp is None:
+            stamp = ev.get("timestamp")
+        try:
+            epoch = float(stamp)
+            if epoch > 1e11:
+                epoch /= 1000
+        except (ValueError, TypeError):
+            epoch = mtime
+        self.data["last_event_epoch"] = epoch
+        self.consume(ev, ev.get("type"))
+
+    def _pi(self, ev, kind):
+        msg = ev.get("message") or {}
+        if kind == "message_end" and msg.get("role") == "assistant":
+            self.data["assistant_turns"] += 1
+            self.data["current_activity"] = "assistant"
+            for block in _blocks(msg.get("content")):
+                if block.get("type") == "toolCall":
+                    self.tool(block.get("name") or "unknown")
+            if msg.get("errorMessage"):
+                self.data["errors"].append(str(msg["errorMessage"]))
+            raw = msg.get("usage")
+        elif kind == "compaction_end":
+            raw = (ev.get("result") or {}).get("usage") or ev.get("usage")
+        elif kind in ("tool_execution_start", "tool_execution_end"):
+            self.data["current_activity"] = ev.get("toolName") or kind
+            if kind == "tool_execution_end" and ev.get("isError"):
+                content = (ev.get("result") or {}).get("content")
+                texts = [content] if isinstance(content, str) else [
+                    b.get("text", "") for b in _blocks(content)]
+                if any("Autoresearch guard:" in text for text in texts):
+                    self.data["guard_blocks"] += 1
+            return
+        else:
+            return
+        if raw:
+            counts = {k: raw.get(k, 0) for k in ("input", "output", "cacheRead", "cacheWrite",
+                                                  "reasoning", "totalTokens")}
+            counts["cost_total"] = (raw.get("cost") or {}).get("total", 0.0)
+            if kind == "compaction_end":
+                counts.update(compaction_tokens=counts["totalTokens"], compaction_cost=counts["cost_total"])
+            self.record(counts)
+
+    def _codex(self, ev, kind):
+        if kind == "thread.started":
+            self.data["session_ref"] = ev.get("thread_id")
+        elif kind in ("item.started", "item.completed"):
+            item = ev.get("item") or {}
+            name = item.get("type")
+            self.data["current_activity"] = item.get("command") or item.get("tool") or name
+            if kind == "item.completed":
+                if name in ("command_execution", "mcp_tool_call", "file_change"):
+                    self.tool(name)
+                elif name == "agent_message":
+                    self.data["assistant_turns"] += 1
+        elif kind == "turn.completed":
+            self.record(_tokens(ev.get("usage") or {}, "cached_input_tokens", "cache_write_input_tokens"))
+        elif kind in ("error", "turn.failed"):
+            self.data["errors"].append(_error_text(ev.get("error") or ev.get("message") or kind))
+
+    def _claude(self, ev, kind):
+        if kind == "system" and ev.get("session_id"):
+            self.data["session_ref"] = ev["session_id"]
+        elif kind == "assistant":
+            msg = ev.get("message") or {}
+            self.data["assistant_turns"] += 1
+            self.data["current_activity"] = "assistant"
+            for block in _blocks(msg.get("content")):
+                if block.get("type") == "tool_use":
+                    name = block.get("name") or "unknown"
+                    self.tool(name)
+                    self.data["current_activity"] = name
+            if msg.get("usage"):
+                self.record(_tokens(msg["usage"], "cache_read_input_tokens", "cache_creation_input_tokens",
+                                    separate_cache=True))
+                self.claude_assistant_usage = True
+        elif kind == "result":
+            counts = {}
+            if not self.claude_assistant_usage:
+                counts = _tokens(ev.get("usage") or {}, "cache_read_input_tokens",
+                                 "cache_creation_input_tokens", separate_cache=True)
+            counts["cost_total"] = ev.get("total_cost_usd", 0.0)
+            self.record(counts)
+            if ev.get("is_error"):
+                self.data["errors"].append(_error_text(ev.get("result") or ev.get("errors") or "result error"))
+
+    def _freehand(self, ev, kind):
+        if kind == "session":
+            self.data["session_ref"] = ev.get("id")
+        elif kind == "model_call":
+            self.data["assistant_turns"] += 1
+        elif kind in ("tool_start", "tool_end"):
+            name = ev.get("name") or "unknown"
+            self.data["current_activity"] = f"{kind}: {name}"
+            if kind == "tool_start":
+                self.tool(name)
+        elif kind == "result":
+            raw = ev.get("usage") or {}
+            counts = _tokens(raw, "cached_tokens", "cache_write_tokens")
+            counts["cost_total"] = raw.get("cost_usd", 0.0)
+            previous = self.freehand_counts.setdefault(self.data["session_ref"], {})
+            deltas = {}
+            for key, amount in counts.items():
+                old = previous.get(key, 0)
+                previous[key] = max(amount, old)
+                deltas[key] = previous[key] - old
+            self.record(deltas)
+
+    def read(self, path, stat):
+        new = path not in self.files
+        if new:
+            self.data["rounds"] += 1
+            self.claude_assistant_usage = False
+        offset = 0 if new else self.files[path][1]
+        with path.open("rb") as stream:
+            stream.seek(offset)
+            while offset < stat.st_size:
+                line = stream.readline(stat.st_size - offset)
+                if not line:
+                    break
+                try:
+                    event = json.loads(line)
+                except (ValueError, UnicodeError):
+                    if not line.endswith(b"\n"):
+                        break  # Retry a partially written JSON object on the next poll.
+                else:
+                    if isinstance(event, dict):
+                        self.event(event, stat.st_mtime)
+                offset += len(line)
+        self.files[path] = (stat.st_dev, offset, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+
+
+def parse_harness_events(event_files: list[Path], harness: str = "pi") -> dict:
+    trace = _Trace(harness)
+    for path in sorted(set(event_files), key=_round_key):
+        trace.read(path, path.stat())
+    return trace.data
+
+
+class NormalizedEventTailer:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._traces = {}
+
+    def snapshot(self, trace_dir: Path, harness: str = "pi") -> dict:
+        key = (str(trace_dir.resolve()), harness)
+        with self._lock:
+            trace = self._traces.get(key)
+            paths = find_event_files(trace_dir)
+            stats = {p: p.stat() for p in paths}
+            # Replay if files rotated, changed out of order, or were truncated.
+            if trace and list(trace.files) == paths[:len(trace.files)]:
+                for path, (dev, _, ino, size, mtime) in trace.files.items():
+                    st = stats.get(path)
+                    if (st is None or (dev, ino) != (st.st_dev, st.st_ino) or st.st_size < size
+                            or (st.st_mtime_ns != mtime and
+                                (st.st_size == size or path != next(reversed(trace.files))))):
+                        trace = None
+                        break
+            else:
+                trace = None
+            if trace is None:
+                trace = self._traces[key] = _Trace(harness)
+            for path, stat in stats.items():
+                if path not in trace.files or trace.files[path][3:] != (stat.st_size, stat.st_mtime_ns):
+                    trace.read(path, stat)
+            return copy.deepcopy(trace.data)
+
+
+def lookup_usage_at(usage_timeline: list[dict], epoch: float | None) -> tuple[int | None, float | None]:
+    if not usage_timeline:
+        return None, None
+    best = None
+    for point in usage_timeline:
+        if (epoch is None or point["epoch"] <= epoch) and (best is None or point["epoch"] >= best["epoch"]):
+            best = point
+    return (best["total_tokens"], best["cost_usd"]) if best else (0, 0.0)
+
+
+def export_transcript(harness, *, trace_dir, pi_sessions_dir, event_files, session_ref, out_html) -> bool:
+    _validate(harness)
+    out_html = Path(out_html)
+    out_html.parent.mkdir(parents=True, exist_ok=True)
+    cmd = None
+    if harness == "pi" and pi_sessions_dir:
+        sessions = sorted(Path(pi_sessions_dir).rglob("*.jsonl"), key=lambda p: p.stat().st_mtime)
+        matching = [p for p in sessions if session_ref and session_ref in p.stem]
+        if matching or sessions:
+            cmd = ["pi", "--export", str((matching or sessions)[-1]), str(out_html)]
+    elif harness == "freehand" and session_ref:
+        cmd = ["freehand", "sessions", "export", session_ref, "--html", "-o", str(out_html)]
+    if cmd:
+        try:
+            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if out_html.is_file():
+                return True
+        except (OSError, subprocess.CalledProcessError):
+            pass
+    paths = event_files if event_files is not None else find_event_files(Path(trace_dir))
+    with out_html.open("w", encoding="utf-8") as output:
+        output.write('<!doctype html><html lang="en"><meta charset="utf-8"><title>Transcript</title>'
+                     '<style>body{font:16px system-ui;max-width:72rem;margin:2rem auto;padding:0 1rem}'
+                     'pre{white-space:pre-wrap;overflow-wrap:anywhere}article{border-top:1px solid #bbb;'
+                     'padding:1rem 0}summary{cursor:pointer}</style>'
+                     f'<h1>{html.escape(harness)} transcript</h1>')
+        for path in sorted(set(paths), key=_round_key):
+            output.write(f'<section><h2>{html.escape(path.stem)}</h2>')
+            with path.open("rb") as stream:
+                for line in stream:
+                    try:
+                        ev = json.loads(line)
+                    except (ValueError, UnicodeError):
+                        continue
+                    if not isinstance(ev, dict):
+                        continue
+                    msg = ev.get("message") or ev.get("item") or ev
+                    if isinstance(msg, dict):
+                        label = msg.get("role") or msg.get("type") or "event"
+                        content = msg.get("text") or msg.get("command") or msg.get("content")
+                        if isinstance(content, list):
+                            content = "\n".join(str(b.get("text") or b.get("name") or "")
+                                                for b in _blocks(content))
+                    else:
+                        label, content = ev.get("type", "event"), msg
+                    raw = html.escape(json.dumps(ev, indent=2, ensure_ascii=False))
+                    output.write(f'<article><strong>{html.escape(str(label))}</strong>')
+                    if content:
+                        output.write(f'<pre>{html.escape(str(content))}</pre>')
+                    output.write(f'<details><summary>Event details</summary><pre>{raw}</pre></details></article>')
+            output.write('</section>')
+        output.write('</html>')
+    return out_html.is_file()
