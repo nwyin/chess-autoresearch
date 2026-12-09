@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import mlx.core as mx
+import mlx.utils
 import numpy as np
 
 from engine.elo import DEFAULT_LADDER_PATH, estimate_elo, load_ladder
@@ -22,7 +23,16 @@ from engine.env import (
     generate_2ply_openings,
 )
 from engine.stockfish import StockfishPool, find_stockfish
-from model import PolicyNet, count_params, load_weights
+from model import PolicyNet
+
+
+def _count_params(model: PolicyNet) -> int:
+    return sum(int(v.size) for _, v in mlx.utils.tree_flatten(model.parameters()))
+
+
+def _load_weights(model: PolicyNet, path: str) -> None:
+    weights = mx.load(path)
+    model.load_weights(list(weights.items()))
 
 
 def parse_opponent(name: str) -> tuple[str, int, int, float]:
@@ -341,6 +351,7 @@ def main() -> None:
         help="'ladder' for calibrated 9-rung gauntlet, or comma-separated opponent specs",
     )
     parser.add_argument("--openings", type=int, default=50, help="Number of 2-ply openings (each played as W and B)")
+    parser.add_argument("--opening-split", choices=["search", "holdout", "all"], default="search")
     parser.add_argument("--max-ply", type=int, default=200)
     parser.add_argument("--seed", type=int, default=123)
     parser.add_argument("--out", type=str, default=None)
@@ -376,13 +387,20 @@ def main() -> None:
     if weights_spec is None and args.run_dir:
         weights_spec = str(Path(args.run_dir) / "weights.safetensors")
     if weights_spec and weights_spec != "none":
-        load_weights(policy, weights_spec)
+        _load_weights(policy, weights_spec)
     mx.eval(policy.parameters())
 
     ply1, ply2 = generate_2ply_openings()
     perm = np.random.default_rng(0).permutation(ply1.size)
-    n_op = min(int(args.openings), int(ply1.size))
-    ply1, ply2 = ply1[perm[:n_op]], ply2[perm[:n_op]]
+    if args.opening_split == "search":
+        pool = perm[:200]
+    elif args.opening_split == "holdout":
+        pool = perm[200:]
+    else:
+        pool = perm
+    n_op = min(int(args.openings), int(pool.size))
+    sel = pool[:n_op]
+    ply1, ply2 = ply1[sel], ply2[sel]
 
     results = {}
     elo_matches: list[tuple[float, float, int]] = []
@@ -401,10 +419,14 @@ def main() -> None:
 
     headline = round(float(np.mean([r["score"] for r in results.values()])), 2)
     elo_info = estimate_elo(elo_matches) if elo_matches else None
-    param_count = count_params(policy)
+    param_count = _count_params(policy)
 
     payload = {
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "opening_split": args.opening_split,
+        "openings": int(sel.size),
+        "opponents": opponents,
+        "seed": int(args.seed),
         "weights": weights_spec or "none",
         "param_count": param_count,
         "elo": elo_info["elo"] if elo_info else None,

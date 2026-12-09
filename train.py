@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import shutil
 import subprocess
 import time
 from datetime import datetime, timezone
@@ -68,6 +70,7 @@ def _git_meta(repo_root: Path, run_dir: Path) -> dict:
         (run_dir / "workspace.patch").write_text(diff_res.stdout)
     return {
         "git_sha": sha,
+        "model_sha256": hashlib.sha256((repo_root / "model.py").read_bytes()).hexdigest(),
         "git_branch": branch,
         "dirty": dirty,
         "device": str(mx.default_device()),
@@ -110,6 +113,7 @@ def main() -> None:
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "config.json").write_text(json.dumps(cfg, indent=2) + "\n")
     (run_dir / "git_meta.json").write_text(json.dumps(_git_meta(repo_root, run_dir), indent=2) + "\n")
+    shutil.copy2(repo_root / "model.py", run_dir / "model.py")
 
     mx.random.seed(int(cfg["seed"]))
     rng = np.random.default_rng(int(cfg["seed"]))
@@ -175,8 +179,12 @@ def main() -> None:
     learner_seat = rng.integers(0, 2, size=B, dtype=np.int8)
     slot_traj: list[list[tuple[np.ndarray, np.ndarray, int, float, float, int, float]]] = [[] for _ in range(B)]
 
-    t_start = time.perf_counter()
-    deadline = t_start + float(cfg["train_seconds"])
+    train_seconds = float(cfg["train_seconds"])
+    t0 = time.monotonic()
+
+    def time_expired() -> bool:
+        return time.monotonic() - t0 >= train_seconds
+
     metrics_f = (run_dir / "metrics.jsonl").open("w")
 
     step_idx = 0
@@ -186,12 +194,12 @@ def main() -> None:
     games_vs_rand = 0
 
     try:
-        while time.perf_counter() < deadline:
+        while not time_expired():
             buf_obs, buf_mask, buf_act, buf_logp, buf_val, buf_ret = [], [], [], [], [], []
             ep_plies = []
             ep_outcomes = {"w": 0, "b": 0, "d": 0}
 
-            while len(buf_obs) < int(cfg["min_transitions"]) and time.perf_counter() < deadline:
+            while len(buf_obs) < int(cfg["min_transitions"]) and not time_expired():
                 obs_np, mask_np, stm_np, _ = env.observe()
                 need_learner = is_selfplay | (stm_np == learner_seat)
                 need_rand = ~need_learner
@@ -287,7 +295,7 @@ def main() -> None:
 
                     env.reset(done_np)
 
-            if len(buf_obs) < 256:
+            if time_expired() or len(buf_obs) < 256:
                 break
 
             obs_arr = np.asarray(buf_obs, dtype=np.float32)
@@ -307,8 +315,12 @@ def main() -> None:
             losses, entropies, vlosses = [], [], []
 
             for _ in range(int(cfg["ppo_epochs"])):
+                if time_expired():
+                    break
                 perm = rng.permutation(n_samples)
                 for start in range(0, n_samples - mb_size + 1, mb_size):
+                    if time_expired():
+                        break
                     idx = perm[start : start + mb_size]
                     o_mb = mx.array(obs_arr[idx])
                     m_mb = mx.array(mask_arr[idx])
@@ -330,8 +342,11 @@ def main() -> None:
                     entropies.append(float(ent.item()))
                     vlosses.append(float(loss_v.item()))
 
+            if not losses:
+                break
+
             step_idx += 1
-            wall_s = time.perf_counter() - t_start
+            wall_s = time.monotonic() - t0
             rand_wr = (wins_vs_rand / games_vs_rand) if games_vs_rand > 0 else 0.0
             rec = {
                 "step": step_idx,
