@@ -465,6 +465,83 @@
       color: var(--muted);
       font-size: 13px;
     }
+
+    .kpi-grid-4 {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+
+    @media (max-width: 980px) {
+      .kpi-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+
+    .compare-toolbar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .series-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+
+    .series-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: #fafaf7;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--ink);
+      cursor: pointer;
+      user-select: none;
+      transition: opacity 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+    }
+
+    .series-chip:hover {
+      background: #ffffff;
+      border-color: #b8b7ae;
+    }
+
+    .series-chip.off {
+      opacity: 0.4;
+      text-decoration: line-through;
+    }
+
+    .series-chip.spotlit {
+      background: #ffffff;
+      border-color: var(--ink);
+    }
+
+    .series-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      display: inline-block;
+      flex-shrink: 0;
+    }
+
+    .harness-pill {
+      font-size: 10px;
+      padding: 0 4px;
+      border-radius: 3px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      background: #ffffff;
+    }
+
+    tr.spotlit {
+      background: #f0fdfa;
+    }
   </style>
 </head>
 <body>
@@ -476,6 +553,10 @@
         <span id="model-meta" class="card-meta"></span>
       </div>
       <div class="controls">
+        <div class="axis-switch" role="group" aria-label="Dashboard view">
+          <button type="button" data-view="compare" aria-pressed="false">Compare All</button>
+          <button type="button" data-view="session" aria-pressed="true">Session</button>
+        </div>
         <select id="session-select" aria-label="Select research session"></select>
         <button id="auto-btn" type="button" class="active">Auto: 3s</button>
         <button id="refresh-btn" type="button">Refresh</button>
@@ -483,7 +564,88 @@
       </div>
     </header>
 
-    <section class="kpi-grid">
+    <div id="compare-view" style="display:none;">
+      <section class="kpi-grid-4">
+        <div class="card">
+          <div class="kpi-label">Top Verified Elo</div>
+          <div id="cmp-kpi-best" class="kpi-value">—</div>
+          <div id="cmp-kpi-best-sub" class="kpi-sub">no verified sessions</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Trajectories</div>
+          <div id="cmp-kpi-count" class="kpi-value">0</div>
+          <div id="cmp-kpi-count-sub" class="kpi-sub">0 harnesses</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Total Runs</div>
+          <div id="cmp-kpi-runs" class="kpi-value">0</div>
+          <div id="cmp-kpi-runs-sub" class="kpi-sub">0 evaluated</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Total Spend &amp; Tokens</div>
+          <div id="cmp-kpi-cost" class="kpi-value">—</div>
+          <div id="cmp-kpi-cost-sub" class="kpi-sub">0 tokens</div>
+        </div>
+      </section>
+
+      <section class="card chart-card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title" id="compare-chart-title">All Trajectories · Wall Clock vs. Elo</h2>
+            <div id="compare-chart-sub" class="card-meta">Click legend chips to toggle models · hover to spotlight · click point or row to inspect session</div>
+          </div>
+          <div class="compare-toolbar">
+            <div id="compare-harness-switch" class="axis-switch" role="group" aria-label="Filter by harness" style="display:none;"></div>
+            <div class="axis-switch" role="group" aria-label="Compare chart X-axis">
+              <button type="button" data-xaxis="wall" aria-pressed="true">Wall Clock</button>
+              <button type="button" data-xaxis="tokens" aria-pressed="false">Tokens</button>
+              <button type="button" data-xaxis="cost" aria-pressed="false">Cost ($)</button>
+            </div>
+            <div class="axis-switch" role="group" aria-label="Curve mode">
+              <button type="button" data-curve-mode="frontier" aria-pressed="true">Frontier</button>
+              <button type="button" data-curve-mode="runs" aria-pressed="false">All Runs</button>
+            </div>
+          </div>
+        </div>
+        <div id="compare-legend" class="series-legend"></div>
+        <div class="chart-wrap" id="compare-chart-wrap">
+          <svg id="compare-chart" class="main-chart" viewBox="0 0 880 390" role="img" aria-label="Multi-trajectory Elo comparison chart"></svg>
+          <div id="compare-tooltip" class="tooltip"></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2 class="card-title">Trajectories Scoreboard</h2>
+          <span id="compare-table-meta" class="card-meta">ranked by verified Elo (audit PASS + holdout eval) · click row to open session</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Model / Session</th>
+                <th>Harness</th>
+                <th>Audit</th>
+                <th>Verified Elo (95% CI)</th>
+                <th>Best Search</th>
+                <th>Runs</th>
+                <th>Params</th>
+                <th>Wall</th>
+                <th>Tokens</th>
+                <th>Cost</th>
+                <th>Transcript</th>
+              </tr>
+            </thead>
+            <tbody id="compare-tbody">
+              <tr><td colspan="11" class="empty-msg">Loading trajectories…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <div id="session-view">
+      <section class="kpi-grid">
       <div class="card">
         <div class="kpi-label">Best Elo</div>
         <div id="kpi-best-elo" class="kpi-value">—</div>
@@ -569,16 +731,41 @@
         </div>
       </div>
     </section>
+    </div>
   </div>
 
   <script>
     (function () {
+      const SERIES_PALETTE = [
+        "#0f766e",
+        "#2563eb",
+        "#dc2626",
+        "#d97706",
+        "#7c3aed",
+        "#db2777",
+        "#4d7c0f",
+        "#475569",
+      ];
+
+      const AXES = {
+        wall: { field: "wall_min", name: "Wall Clock", label: "WALL CLOCK (MINUTES)", tick: n => `${n}m` },
+        tokens: { field: "cum_tokens", name: "Cumulative Tokens", label: "CUMULATIVE TOKENS", tick: fmtTokens },
+        cost: { field: "cum_cost_usd", name: "Cumulative Cost", label: "CUMULATIVE COST ($)", tick: n => `$${n}` },
+      };
+
       const state = {
+        view: "session",
+        viewInitialized: false,
         selectedSession: null,
         selectedRun: null,
         autoRefresh: true,
         xaxis: "wall",
+        curveMode: "frontier",
+        harnessFilter: "all",
+        hiddenSessions: new Set(),
+        spotlightSession: null,
         stateData: null,
+        compareData: null,
         metricsCache: new Map(),
         fetchSeq: 0,
         metricsSeq: 0,
@@ -616,6 +803,474 @@
         return typeof v === "number" && Number.isFinite(v) ? v.toFixed(digits) : "—";
       }
 
+      function setAxisMode(xaxis) {
+        state.xaxis = xaxis;
+        document.querySelectorAll("[data-xaxis]").forEach((b) => {
+          b.setAttribute("aria-pressed", String(b.dataset.xaxis === xaxis));
+        });
+        if (state.view === "compare" && state.compareData) renderCompareView(state.compareData);
+        if (state.view === "session" && state.stateData) renderChart(state.stateData);
+      }
+
+      function setCurveMode(mode) {
+        state.curveMode = mode;
+        document.querySelectorAll("[data-curve-mode]").forEach((b) => {
+          b.setAttribute("aria-pressed", String(b.dataset.curveMode === mode));
+        });
+        if (state.compareData) renderCompareChart(state.compareData);
+      }
+
+      function applyViewVisibility() {
+        const isCompare = state.view === "compare";
+        el("compare-view").style.display = isCompare ? "" : "none";
+        el("session-view").style.display = isCompare ? "none" : "";
+        el("session-select").style.display = isCompare ? "none" : "";
+        if (isCompare) el("transcript-link").style.display = "none";
+        document.querySelectorAll("[data-view]").forEach((b) => {
+          b.setAttribute("aria-pressed", String(b.dataset.view === state.view));
+        });
+      }
+
+      function setView(nextView, forceFetch) {
+        state.view = nextView;
+        state.viewInitialized = true;
+        applyViewVisibility();
+        if (nextView === "compare") {
+          if (state.compareData) renderCompareView(state.compareData);
+          if (forceFetch) refreshState(false);
+        } else {
+          if (state.stateData) {
+            renderHeader(state.stateData);
+            renderKpis(state.stateData);
+            renderChart(state.stateData);
+            renderRunsTable(state.stateData);
+          }
+          if (forceFetch) refreshState(true);
+        }
+      }
+
+      function openSession(sessionName, runId) {
+        state.selectedSession = sessionName;
+        state.selectedRun = runId || null;
+        state.spotlightSession = null;
+        setView("session", true);
+      }
+
+      function visibleTrajectories(data) {
+        const all = (data && data.trajectories) || [];
+        return all.filter((t) => state.harnessFilter === "all" || t.harness === state.harnessFilter);
+      }
+
+      function computeNiceX(maxValue, capMin) {
+        let xMax = maxValue || 1;
+        if (state.xaxis === "wall") {
+          xMax = Math.max(5, maxValue);
+          if (capMin > 0 && capMin <= Math.max(15, maxValue * 2.5)) xMax = Math.max(xMax, capMin);
+        }
+        const targetStep = xMax / 6;
+        const magnitude = 10 ** Math.floor(Math.log10(Math.max(1e-9, targetStep)));
+        const multiples = state.xaxis === "wall" ? [1, 2, 3, 5, 10] : [1, 2, 5, 10];
+        let step = magnitude * (multiples.find((n) => n * magnitude >= targetStep) || 10);
+        if (state.xaxis === "tokens") step = Math.max(1, step);
+        const xTicks = Math.max(1, Math.ceil(xMax / step));
+        return { xMax: xTicks * step, step, xTicks };
+      }
+
+      function computeYRange(ladder, elos, bounds) {
+        let dataMin = 0;
+        let dataMax = 450;
+        for (const lo of bounds.los) dataMin = Math.min(dataMin, lo);
+        for (const hi of bounds.his) dataMax = Math.max(dataMax, hi);
+        const ratings = (ladder && ladder.ratings) || {};
+        const rungs = Object.entries(ratings)
+          .map(([name, elo]) => ({ name, elo: Number(elo) }))
+          .filter((x) => Number.isFinite(x.elo))
+          .sort((a, b) => a.elo - b.elo);
+        const yTopTarget = Math.max(dataMax + 120, 450);
+        const visibleRungs = rungs.filter((r) => r.elo <= yTopTarget + 180 && r.elo >= dataMin - 80);
+        for (const vr of visibleRungs) {
+          dataMax = Math.max(dataMax, vr.elo + 40);
+          dataMin = Math.min(dataMin, vr.elo - 40);
+        }
+        const yMin = Math.floor(Math.min(-50, dataMin - 30) / 50) * 50;
+        const yMax = Math.ceil(Math.max(yTopTarget, dataMax) / 100) * 100;
+        return { yMin, yMax, visibleRungs };
+      }
+
+      function renderGridAndRungs(W, H, pad, axis, xInfo, yInfo) {
+        const pw = W - pad.left - pad.right;
+        const ph = H - pad.top - pad.bottom;
+        const xScale = (v) => pad.left + (Math.max(0, v) / xInfo.xMax) * pw;
+        const yScale = (e) => pad.top + ph - ((e - yInfo.yMin) / Math.max(1, yInfo.yMax - yInfo.yMin)) * ph;
+
+        let out = "";
+        const ySpan = yInfo.yMax - yInfo.yMin;
+        const yStep = ySpan <= 800 ? 100 : (ySpan <= 1600 ? 200 : 400);
+        const firstTick = Math.ceil(yInfo.yMin / yStep) * yStep;
+        for (let yv = firstTick; yv <= yInfo.yMax; yv += yStep) {
+          const yy = yScale(yv).toFixed(1);
+          out += `<line x1="${pad.left}" y1="${yy}" x2="${W - pad.right}" y2="${yy}" stroke="#efefea" stroke-width="1"/>`;
+          out += `<text x="${pad.left - 8}" y="${Number(yy) + 4}" text-anchor="end" fill="#6b6a64" font-family="var(--mono)" font-size="11">${yv}</text>`;
+        }
+
+        for (let i = 0; i <= xInfo.xTicks; i++) {
+          const xv = Number((i * xInfo.step).toFixed(4));
+          const xx = xScale(xv).toFixed(1);
+          out += `<line x1="${xx}" y1="${pad.top}" x2="${xx}" y2="${pad.top + ph}" stroke="#f3f3ee" stroke-width="1"/>`;
+          out += `<text x="${xx}" y="${pad.top + ph + 18}" text-anchor="middle" fill="#6b6a64" font-family="var(--mono)" font-size="11">${axis.tick(xv)}</text>`;
+        }
+
+        out += `<text x="${pad.left + pw / 2}" y="${H - 4}" text-anchor="middle" fill="#6b6a64" font-size="11" font-family="var(--mono)">${axis.label}</text>`;
+        out += `<line x1="${pad.left}" y1="${pad.top}" x2="${pad.left}" y2="${pad.top + ph}" stroke="#d4d4cc" stroke-width="1"/>`;
+        out += `<line x1="${pad.left}" y1="${pad.top + ph}" x2="${W - pad.right}" y2="${pad.top + ph}" stroke="#d4d4cc" stroke-width="1"/>`;
+
+        let lastLabelY = -999;
+        for (const r of yInfo.visibleRungs) {
+          const yy = yScale(r.elo);
+          out += `<line x1="${pad.left}" y1="${yy.toFixed(1)}" x2="${W - pad.right}" y2="${yy.toFixed(1)}" stroke="#c8c7be" stroke-dasharray="4 4" stroke-width="1"/>`;
+          let labelY = yy + 3.5;
+          if (Math.abs(labelY - lastLabelY) < 12) labelY = lastLabelY - 12;
+          lastLabelY = labelY;
+          out += `<text x="${W - pad.right + 6}" y="${labelY.toFixed(1)}" fill="#6b6a64" font-family="var(--mono)" font-size="10.5">${esc(r.name)} (${Math.round(r.elo)})</text>`;
+        }
+        return { out, xScale, yScale, pw, ph };
+      }
+
+      function renderCompareHeader(data) {
+        const trajs = data.trajectories || [];
+        const pill = el("status-pill");
+        const pillText = el("status-text");
+        pill.className = "pill";
+        const anyLive = trajs.some((t) => t.status === "live");
+        if (trajs.length === 0) {
+          pillText.textContent = "EMPTY";
+          el("model-meta").textContent = "No trace trajectories recorded yet";
+        } else if (anyLive) {
+          pill.classList.add("live");
+          pillText.textContent = "LIVE";
+          el("model-meta").textContent = `comparing ${trajs.length} trajectories`;
+        } else {
+          pill.classList.add("done");
+          pillText.textContent = "COMPARE";
+          el("model-meta").textContent = `${trajs.length} trajectories recorded`;
+        }
+      }
+
+      function renderCompareKpis(data) {
+        const trajs = visibleTrajectories(data);
+        const verified = trajs.filter((t) => typeof t.verified_elo === "number");
+        if (verified.length > 0) {
+          const top = verified[0];
+          el("cmp-kpi-best").textContent = top.verified_elo.toFixed(1);
+          const ci = Array.isArray(top.verified_elo_ci95)
+            ? ` [${top.verified_elo_ci95[0].toFixed(0)}, ${top.verified_elo_ci95[1].toFixed(0)}]`
+            : "";
+          el("cmp-kpi-best-sub").textContent = `${top.short_model} (${top.harness})${ci}`;
+        } else {
+          el("cmp-kpi-best").textContent = "—";
+          el("cmp-kpi-best-sub").textContent = "no verified trajectories";
+        }
+
+        const liveCount = trajs.filter((t) => t.status === "live").length;
+        const byHarness = {};
+        for (const t of trajs) byHarness[t.harness] = (byHarness[t.harness] || 0) + 1;
+        const harnessTxt = Object.entries(byHarness).map(([k, v]) => `${v} ${k}`).join(" · ") || "none";
+        el("cmp-kpi-count").textContent = String(trajs.length);
+        el("cmp-kpi-count-sub").textContent = liveCount > 0 ? `${liveCount} live · ${harnessTxt}` : harnessTxt;
+
+        const totalRuns = trajs.reduce((acc, t) => acc + Number(t.runs_count || 0), 0);
+        const evalRuns = trajs.reduce((acc, t) => acc + Number(t.evaluated_count || 0), 0);
+        el("cmp-kpi-runs").textContent = String(totalRuns);
+        el("cmp-kpi-runs-sub").textContent = `${evalRuns} evaluated`;
+
+        const totalCost = trajs.reduce((acc, t) => acc + Number(t.cost_usd || 0), 0);
+        const totalTok = trajs.reduce((acc, t) => acc + Number(t.total_tokens || 0), 0);
+        el("cmp-kpi-cost").textContent = `$${totalCost.toFixed(2)}`;
+        el("cmp-kpi-cost-sub").textContent = `${fmtTokens(totalTok)} total tokens`;
+      }
+
+      function renderCompareHarnessControls(data) {
+        const all = (data && data.trajectories) || [];
+        const harnesses = Array.from(new Set(all.map((t) => t.harness))).filter(Boolean);
+        const box = el("compare-harness-switch");
+        if (harnesses.length <= 1) {
+          box.style.display = "none";
+          if (state.harnessFilter !== "all") state.harnessFilter = "all";
+          return;
+        }
+        box.style.display = "inline-flex";
+        const opts = ["all", ...harnesses];
+        box.innerHTML = opts.map((h) => (
+          `<button type="button" data-harness-filter="${esc(h)}" aria-pressed="${state.harnessFilter === h}">${h === "all" ? "All" : esc(h)}</button>`
+        )).join("");
+        box.querySelectorAll("[data-harness-filter]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.harnessFilter = btn.getAttribute("data-harness-filter") || "all";
+            renderCompareView(state.compareData);
+          });
+        });
+      }
+
+      function updateSpotlightStyling() {
+        const spot = state.spotlightSession;
+        document.querySelectorAll("#compare-chart g[data-series]").forEach((g) => {
+          const s = g.getAttribute("data-series");
+          const isMatch = !spot || spot === s;
+          g.style.opacity = isMatch ? "1" : "0.16";
+        });
+        document.querySelectorAll("#compare-legend .series-chip").forEach((chip) => {
+          chip.classList.toggle("spotlit", spot === chip.getAttribute("data-session"));
+        });
+        document.querySelectorAll("#compare-tbody tr[data-session]").forEach((tr) => {
+          tr.classList.toggle("spotlit", spot === tr.getAttribute("data-session"));
+        });
+      }
+
+      function renderCompareChart(data) {
+        const svg = el("compare-chart");
+        const axis = AXES[state.xaxis];
+        const title = `All Trajectories · ${axis.name} vs. Elo`;
+        el("compare-chart-title").textContent = title;
+        svg.setAttribute("aria-label", title);
+        el("compare-tooltip").style.display = "none";
+
+        const all = (data.trajectories || []).map((t, idx) => ({
+          ...t,
+          color: SERIES_PALETTE[idx % SERIES_PALETTE.length],
+        }));
+        const filtered = all.filter((t) => state.harnessFilter === "all" || t.harness === state.harnessFilter);
+        const modelCounts = {};
+        for (const t of filtered) modelCounts[t.short_model] = (modelCounts[t.short_model] || 0) + 1;
+
+        const legendEl = el("compare-legend");
+        legendEl.innerHTML = filtered.map((t) => {
+          const isOff = state.hiddenSessions.has(t.session_name);
+          const eloTxt = typeof t.verified_elo === "number"
+            ? t.verified_elo.toFixed(0)
+            : (typeof t.best_elo === "number" ? `${t.best_elo.toFixed(0)}*` : "—");
+          const dupSuffix = modelCounts[t.short_model] > 1 ? ` · ${t.session_name.slice(9, 15)}` : "";
+          return `
+            <span class="series-chip${isOff ? " off" : ""}" data-session="${esc(t.session_name)}" title="${esc(t.session_name)}">
+              <span class="series-dot" style="background:${t.color};"></span>
+              <span>${esc(t.short_model)}${esc(dupSuffix)}</span>
+              <span class="harness-pill">${esc(t.harness)}</span>
+              <strong>${eloTxt}</strong>
+            </span>
+          `;
+        }).join("");
+
+        legendEl.querySelectorAll(".series-chip").forEach((chip) => {
+          const sname = chip.getAttribute("data-session");
+          chip.addEventListener("click", () => {
+            if (state.hiddenSessions.has(sname)) state.hiddenSessions.delete(sname);
+            else state.hiddenSessions.add(sname);
+            renderCompareChart(state.compareData);
+          });
+          chip.addEventListener("mouseenter", () => {
+            state.spotlightSession = sname;
+            updateSpotlightStyling();
+          });
+          chip.addEventListener("mouseleave", () => {
+            state.spotlightSession = null;
+            updateSpotlightStyling();
+          });
+        });
+
+        const active = filtered.filter((t) => !state.hiddenSessions.has(t.session_name));
+        const W = 880, H = 390;
+        const pad = { left: 56, right: 112, top: 20, bottom: 42 };
+
+        let maxXVal = 0;
+        let maxCapMin = 0;
+        const los = [];
+        const his = [];
+        for (const t of active) {
+          if (state.xaxis === "wall" && t.outer_seconds_cap) {
+            maxCapMin = Math.max(maxCapMin, t.outer_seconds_cap / 60);
+          }
+          for (const p of t.points || []) {
+            const xv = p[axis.field];
+            if (Number.isFinite(xv)) maxXVal = Math.max(maxXVal, xv);
+            if (Number.isFinite(p.elo)) {
+              const ci = p.elo_ci95;
+              los.push(Array.isArray(ci) ? ci[0] : p.elo - 40);
+              his.push(Array.isArray(ci) ? ci[1] : p.elo + 40);
+            }
+          }
+        }
+
+        const xInfo = computeNiceX(maxXVal, maxCapMin);
+        const yInfo = computeYRange(data.ladder, [], { los, his });
+        const frame = renderGridAndRungs(W, H, pad, axis, xInfo, yInfo);
+        let out = frame.out;
+        const { xScale, yScale, pw, ph } = frame;
+
+        const pointLookup = new Map();
+        let anyPoints = false;
+
+        for (const t of active) {
+          const pts = (t.points || []).filter((p) => Number.isFinite(p[axis.field]) && Number.isFinite(p.elo));
+          if (pts.length === 0) continue;
+          anyPoints = true;
+
+          let groupOut = `<g data-series="${esc(t.session_name)}">`;
+          if (state.curveMode === "runs" && pts.length > 1) {
+            const rawPoly = pts.map((p) => `${xScale(p[axis.field]).toFixed(1)},${yScale(p.elo).toFixed(1)}`).join(" ");
+            groupOut += `<polyline fill="none" stroke="${t.color}" stroke-width="1.35" stroke-opacity="0.4" points="${rawPoly}"/>`;
+          }
+
+          let pathD = "";
+          let prevX = null;
+          let prevY = null;
+          for (const p of pts) {
+            const x = xScale(p[axis.field]);
+            const bestVal = p.best_elo_so_far != null ? p.best_elo_so_far : p.elo;
+            const y = yScale(bestVal);
+            if (prevX == null) pathD += `M ${x.toFixed(1)} ${y.toFixed(1)}`;
+            else pathD += ` L ${x.toFixed(1)} ${prevY.toFixed(1)} L ${x.toFixed(1)} ${y.toFixed(1)}`;
+            prevX = x;
+            prevY = y;
+          }
+          groupOut += `<path d="${pathD}" fill="none" stroke="${t.color}" stroke-width="2.3" stroke-linejoin="round"/>`;
+
+          const lastIdx = pts.length - 1;
+          for (let i = 0; i < pts.length; i++) {
+            const p = pts[i];
+            const showDot = state.curveMode === "runs" || p.is_best || i === lastIdx;
+            if (!showDot) continue;
+            const cx = xScale(p[axis.field]);
+            const yVal = state.curveMode === "runs" ? p.elo : (p.best_elo_so_far != null ? p.best_elo_so_far : p.elo);
+            const cy = yScale(yVal);
+            const radius = p.is_best ? 4.8 : (i === lastIdx ? 4.4 : 3.5);
+            const pid = `${t.session_name}::${p.run_id}`;
+            pointLookup.set(pid, { traj: t, pt: p });
+            if (i === lastIdx) {
+              groupOut += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${radius + 2.5}" fill="none" stroke="${t.color}" stroke-opacity="0.45" stroke-width="1.3"/>`;
+            }
+            groupOut += `<circle class="cmp-pt" data-pid="${esc(pid)}" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${radius}" fill="${t.color}" stroke="#ffffff" stroke-width="1.4" style="cursor:pointer;"/>`;
+          }
+          groupOut += `</g>`;
+          out += groupOut;
+        }
+
+        if (!anyPoints) {
+          out += `<text x="${pad.left + pw / 2}" y="${pad.top + ph / 2}" text-anchor="middle" fill="#6b6a64" font-size="13">${active.length ? `No evaluated points with ${axis.name.toLowerCase()} yet.` : "All trajectories hidden — click a legend chip to show."}</text>`;
+        }
+
+        svg.innerHTML = out;
+        updateSpotlightStyling();
+
+        const tip = el("compare-tooltip");
+        const wrap = el("compare-chart-wrap");
+        svg.querySelectorAll(".cmp-pt").forEach((node) => {
+          node.addEventListener("mouseenter", () => {
+            const rec = pointLookup.get(node.getAttribute("data-pid"));
+            if (!rec) return;
+            const { traj: t, pt: p } = rec;
+            state.spotlightSession = t.session_name;
+            updateSpotlightStyling();
+            const ci = Array.isArray(p.elo_ci95) && p.elo_ci95.length === 2
+              ? `[${p.elo_ci95[0].toFixed(0)}, ${p.elo_ci95[1].toFixed(0)}]` : "—";
+            tip.innerHTML = `
+              <div><strong style="color:${t.color};">●</strong> <strong>${esc(t.short_model)}</strong> (${esc(t.harness)})</div>
+              <div>${esc(p.tag && p.tag !== p.run_id ? `${p.tag} · ` : "")}${esc(p.run_id)}</div>
+              <div>Wall Clock: ${Number.isFinite(p.wall_min) ? `${p.wall_min.toFixed(2)}m` : "—"}</div>
+              <div>Tokens: ${fmtTokens(p.cum_tokens)} · Cost: ${Number.isFinite(p.cum_cost_usd) ? `$${p.cum_cost_usd.toFixed(3)}` : "—"}</div>
+              <div>Run Elo: ${fmtNum(p.elo)} ${ci}</div>
+              <div>Frontier Elo: ${fmtNum(p.best_elo_so_far)}</div>
+            `;
+            tip.style.display = "block";
+            const rect = wrap.getBoundingClientRect();
+            const ptRect = node.getBoundingClientRect();
+            const left = Math.min(rect.width - 235, Math.max(8, ptRect.left - rect.left + 12));
+            const top = Math.max(8, ptRect.top - rect.top - 10);
+            tip.style.left = `${left}px`;
+            tip.style.top = `${top}px`;
+          });
+          node.addEventListener("mouseleave", () => {
+            tip.style.display = "none";
+            state.spotlightSession = null;
+            updateSpotlightStyling();
+          });
+          node.addEventListener("click", () => {
+            const rec = pointLookup.get(node.getAttribute("data-pid"));
+            if (rec) openSession(rec.traj.session_name, rec.pt.run_id);
+          });
+        });
+      }
+
+      function renderCompareTable(data) {
+        const tbody = el("compare-tbody");
+        const trajs = visibleTrajectories(data).map((t) => {
+          const idx = (data.trajectories || []).indexOf(t);
+          return { ...t, color: SERIES_PALETTE[(idx >= 0 ? idx : 0) % SERIES_PALETTE.length] };
+        });
+
+        if (trajs.length === 0) {
+          tbody.innerHTML = `<tr><td colspan="11" class="empty-msg">No trajectories match filter.</td></tr>`;
+          return;
+        }
+
+        tbody.innerHTML = trajs.map((t) => {
+          let auditBadge = `<span class="badge">—</span>`;
+          if (t.audit_passed === true) auditBadge = `<span class="badge best">PASS</span>`;
+          else if (t.audit_passed === false) auditBadge = `<span class="badge" style="color:var(--danger);border-color:#fecaca;background:#fef2f2;">FAIL</span>`;
+
+          let verTxt = "—";
+          if (typeof t.verified_elo === "number") {
+            const ci = Array.isArray(t.verified_elo_ci95) && t.verified_elo_ci95.length === 2
+              ? ` <span style="color:var(--muted)">[${t.verified_elo_ci95[0].toFixed(0)}, ${t.verified_elo_ci95[1].toFixed(0)}]</span>`
+              : "";
+            verTxt = `<strong>${t.verified_elo.toFixed(1)}</strong>${ci}`;
+          }
+
+          const bestTxt = typeof t.best_elo === "number" ? t.best_elo.toFixed(1) : "—";
+          const paramsTxt = t.param_count != null ? fmtTokens(t.param_count) : "—";
+          const trCell = t.has_transcript && t.transcript_url
+            ? `<a href="${esc(t.transcript_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">HTML ↗</a>`
+            : "—";
+
+          return `
+            <tr data-session="${esc(t.session_name)}">
+              <td class="tag-cell"><span class="series-dot" style="background:${t.color};margin-right:6px;"></span>${esc(t.model)}<span class="sub-id">${esc(t.session_name)}</span></td>
+              <td><span class="badge">${esc(t.harness)}</span></td>
+              <td>${auditBadge}</td>
+              <td>${verTxt}</td>
+              <td>${bestTxt}</td>
+              <td>${t.evaluated_count}/${t.runs_count}</td>
+              <td>${paramsTxt}</td>
+              <td>${fmtDur(t.elapsed_s)}</td>
+              <td>${fmtTokens(t.total_tokens)}</td>
+              <td>$${Number(t.cost_usd || 0).toFixed(2)}</td>
+              <td>${trCell}</td>
+            </tr>
+          `;
+        }).join("");
+
+        tbody.querySelectorAll("tr[data-session]").forEach((tr) => {
+          const sname = tr.getAttribute("data-session");
+          tr.addEventListener("mouseenter", () => {
+            state.spotlightSession = sname;
+            updateSpotlightStyling();
+          });
+          tr.addEventListener("mouseleave", () => {
+            state.spotlightSession = null;
+            updateSpotlightStyling();
+          });
+          tr.addEventListener("click", () => {
+            if (sname) openSession(sname, null);
+          });
+        });
+        updateSpotlightStyling();
+      }
+
+      function renderCompareView(data) {
+        renderCompareHeader(data);
+        renderCompareHarnessControls(data);
+        renderCompareKpis(data);
+        renderCompareChart(data);
+        renderCompareTable(data);
+      }
       function renderHeader(data) {
         const sess = data.session;
         const sessions = data.sessions || [];
@@ -643,6 +1298,7 @@
         if (data.active_session && sel.value !== data.active_session) {
           sel.value = data.active_session;
         }
+        if (state.view !== "session") return;
 
         const pill = el("status-pill");
         const pillText = el("status-text");
@@ -1145,8 +1801,35 @@
 
       async function refreshState(forceMetrics) {
         const seq = ++state.fetchSeq;
-        const q = state.selectedSession ? `?session=${encodeURIComponent(state.selectedSession)}` : "";
         try {
+          if (!state.viewInitialized) {
+            const cres = await fetch(`/api/compare`, { cache: "no-store" });
+            if (cres.ok) {
+              const cdata = await cres.json();
+              if (seq !== state.fetchSeq) return;
+              state.compareData = cdata;
+              state.view = (cdata.trajectories && cdata.trajectories.length >= 2) ? "compare" : "session";
+              state.viewInitialized = true;
+              applyViewVisibility();
+              if (state.view === "compare") {
+                renderCompareView(cdata);
+                return;
+              }
+            }
+          }
+
+          if (state.view === "compare") {
+            const res = await fetch(`/api/compare`, { cache: "no-store" });
+            if (!res.ok) return;
+            const cdata = await res.json();
+            if (seq !== state.fetchSeq) return;
+            state.compareData = cdata;
+            applyViewVisibility();
+            renderCompareView(cdata);
+            return;
+          }
+
+          const q = state.selectedSession ? `?session=${encodeURIComponent(state.selectedSession)}` : "";
           const res = await fetch(`/api/state${q}`, { cache: "no-store" });
           if (!res.ok) return;
           const data = await res.json();
@@ -1163,6 +1846,7 @@
             state.selectedRun = runs.length ? runs[runs.length - 1].run_id : null;
           }
 
+          applyViewVisibility();
           renderHeader(data);
           renderKpis(data);
           renderChart(data);
@@ -1191,12 +1875,24 @@
         }
       }
 
-      const axisButtons = document.querySelectorAll("[data-xaxis]");
-      axisButtons.forEach(button => button.addEventListener("click", () => {
-        state.xaxis = button.dataset.xaxis;
-        axisButtons.forEach(b => b.setAttribute("aria-pressed", String(b === button)));
-        if (state.stateData) renderChart(state.stateData);
-      }));
+      document.querySelectorAll("[data-view]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const targetView = btn.dataset.view;
+          if (targetView && targetView !== state.view) setView(targetView, true);
+        });
+      });
+
+      document.querySelectorAll("[data-xaxis]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          if (btn.dataset.xaxis) setAxisMode(btn.dataset.xaxis);
+        });
+      });
+
+      document.querySelectorAll("[data-curve-mode]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          if (btn.dataset.curveMode) setCurveMode(btn.dataset.curveMode);
+        });
+      });
 
       el("session-select").addEventListener("change", (ev) => {
         state.selectedSession = ev.target.value || null;

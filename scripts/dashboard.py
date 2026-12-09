@@ -586,6 +586,114 @@ def build_state(selected_session: str | None = None) -> dict:
     }
 
 
+def _trajectory_entry(loaded: dict) -> dict:
+    runs = loaded.get("runs") or []
+    ind_eval = loaded.get("independent_eval") if isinstance(loaded.get("independent_eval"), dict) else {}
+    tokens = loaded.get("tokens") if isinstance(loaded.get("tokens"), dict) else {}
+
+    points: list[dict] = []
+    best_param_count: int | None = None
+    best_seen_elo: float | None = None
+    for r in runs:
+        ev = r.get("eval")
+        if not isinstance(ev, dict):
+            continue
+        elo = ev.get("elo")
+        if type(elo) not in (int, float):
+            continue
+        if best_seen_elo is None or float(elo) > best_seen_elo:
+            best_seen_elo = float(elo)
+            if isinstance(ev.get("param_count"), int):
+                best_param_count = ev["param_count"]
+        points.append(
+            {
+                "run_id": r["run_id"],
+                "tag": r["tag"],
+                "wall_min": r.get("wall_min"),
+                "cum_tokens": r.get("cum_tokens"),
+                "cum_cost_usd": r.get("cum_cost_usd"),
+                "elo": elo,
+                "elo_ci95": ev.get("elo_ci95"),
+                "best_elo_so_far": r.get("best_elo_so_far"),
+                "is_best": bool(r.get("is_best")),
+            }
+        )
+
+    param_count = ind_eval.get("param_count") if isinstance(ind_eval.get("param_count"), int) else best_param_count
+    verified_elo = loaded.get("verified_elo")
+    verified_elo_ci95 = ind_eval.get("elo_ci95") if verified_elo is not None else None
+    model = str(loaded.get("model") or "unknown")
+    return {
+        "session_name": loaded["session_name"],
+        "model": model,
+        "short_model": model.split("/")[-1],
+        "harness": loaded.get("harness") or "pi",
+        "thinking": loaded.get("thinking"),
+        "status": loaded.get("status"),
+        "audit_passed": loaded.get("audit_passed"),
+        "verified_elo": verified_elo,
+        "verified_elo_ci95": verified_elo_ci95,
+        "best_elo": loaded.get("best_elo"),
+        "runs_count": loaded.get("runs_count", 0),
+        "evaluated_count": loaded.get("evaluated_count", 0),
+        "elapsed_s": loaded.get("elapsed_s"),
+        "outer_seconds_cap": loaded.get("outer_seconds_cap"),
+        "total_tokens": int(tokens.get("totalTokens") or 0),
+        "cost_usd": loaded.get("cost_usd", 0.0),
+        "compaction_tokens": int(tokens.get("compaction_tokens") or 0),
+        "context_edits": int(loaded.get("context_edits") or 0),
+        "param_count": param_count,
+        "has_transcript": bool(loaded.get("has_transcript")),
+        "transcript_url": loaded.get("transcript_url"),
+        "points": points,
+    }
+
+
+def build_compare(include_local: bool = False) -> dict:
+    now = time.time()
+    ladder = load_ladder()
+    traces_root = REPO_ROOT / "traces"
+    runs_root = REPO_ROOT / "runs"
+
+    trace_dirs: list[Path] = []
+    if traces_root.is_dir():
+        trace_dirs = sorted(
+            (d for d in traces_root.iterdir() if d.is_dir() and _is_safe_name(d.name)),
+            key=lambda p: p.name,
+            reverse=True,
+        )
+
+    trajectories: list[dict] = []
+    for d in trace_dirs:
+        loaded = _load_trace_session(d, now, include_runs=True)
+        trajectories.append(_trajectory_entry(loaded))
+
+    if include_local and runs_root.is_dir() and _discover_run_dirs([runs_root]):
+        local_loaded = _load_local_session(runs_root, now, include_runs=True)
+        if local_loaded is not None:
+            trajectories.append(_trajectory_entry(local_loaded))
+
+    trajectories.sort(
+        key=lambda t: (
+            t["verified_elo"] is not None,
+            float(t["verified_elo"]) if t["verified_elo"] is not None else -9999.0,
+            t["best_elo"] is not None,
+            float(t["best_elo"]) if t["best_elo"] is not None else -9999.0,
+            t["session_name"],
+        ),
+        reverse=True,
+    )
+
+    return {
+        "server_time_utc": datetime.now(timezone.utc).isoformat(),
+        "ladder": {
+            "gauntlet": ladder.get("gauntlet", []),
+            "ratings": ladder.get("ratings", {}),
+        },
+        "trajectories": trajectories,
+    }
+
+
 def _downsample(points: list[dict], max_points: int) -> list[dict]:
     n = len(points)
     if n <= max_points or max_points < 2:
@@ -717,6 +825,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/state":
             session_param = qs.get("session", [None])[0]
             self._send_json(HTTPStatus.OK, build_state(session_param))
+            return
+
+        if path == "/api/compare":
+            include_local = qs.get("include_local", ["0"])[0] == "1"
+            self._send_json(HTTPStatus.OK, build_compare(include_local=include_local))
             return
 
         if path == "/api/metrics":
