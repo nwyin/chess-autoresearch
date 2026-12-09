@@ -23,7 +23,7 @@ import modal
 
 MODAL_APP_NAME = "chess-autoresearch"
 DEFAULT_MODAL_GPU = os.environ.get("CHESS_AR_MODAL_GPU", "L4")
-DEFAULT_MODAL_CPU = float(os.environ.get("CHESS_AR_MODAL_CPU", "4.0"))
+DEFAULT_MODAL_CPU = float(os.environ.get("CHESS_AR_MODAL_CPU", "8.0"))
 DEFAULT_MODAL_MEMORY_MB = 16384
 
 ALLOWED_EDIT_FILES = ("model.py", "train.py", "config.json")
@@ -411,6 +411,45 @@ def _resolve_worktree() -> Path:
     return wt
 
 
+def _filter_changed_extra_files(
+    sb: modal.Sandbox,
+    worktree: Path,
+    extra_files: list[Path],
+) -> list[Path]:
+    """Return only checkpoint/config extra files missing remotely or differing in size."""
+    if not extra_files:
+        return []
+    rel_map: list[tuple[str, Path, int]] = []
+    for p in extra_files:
+        if p.is_file():
+            rel_map.append((_rel_inside(worktree, p), p, p.stat().st_size))
+    if not rel_map:
+        return []
+
+    probe_code = (
+        "import json, os, sys; "
+        "print(json.dumps({r: (os.path.getsize(r) if os.path.isfile(r) else -1) for r in sys.argv[1:]}))"
+    )
+    try:
+        proc = sb.exec(
+            "python",
+            "-c",
+            probe_code,
+            *[r for r, _, _ in rel_map],
+            workdir="/workspace",
+            timeout=30,
+            text=True,
+        )
+        out = proc.stdout.read()
+        rc = proc.wait()
+        if rc != 0:
+            return [p for _, p, _ in rel_map]
+        remote_sizes = json.loads(out.strip().splitlines()[-1])
+        return [p for r, p, sz in rel_map if remote_sizes.get(r) != sz]
+    except Exception:
+        return [p for _, p, _ in rel_map]
+
+
 def _sync_editable_files(sb: modal.Sandbox, worktree: Path, extra_files: list[Path] | None = None) -> None:
     mapping: dict[str, Path] = {}
     for rel in ALLOWED_EDIT_FILES:
@@ -519,7 +558,7 @@ def _cmd_train(rest_args: list[str], gpu: str, cpu: float) -> int:
     assert cfg_path.is_file(), f"Missing config file: {cfg_path}"
     cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
 
-    inner_cap = float(os.environ.get("CHESS_AR_INNER_SECONDS", "900"))
+    inner_cap = float(os.environ.get("CHESS_AR_INNER_SECONDS", "180"))
     if known.seconds is not None:
         assert 0.0 < known.seconds <= inner_cap, (
             f"--seconds {known.seconds} exceeds hard cap {inner_cap}s"
@@ -622,7 +661,7 @@ def _cmd_eval(rest_args: list[str], gpu: str, cpu: float) -> int:
     known, _ = parser.parse_known_args(rest_args)
 
     worktree = _resolve_worktree()
-    inner_cap = float(os.environ.get("CHESS_AR_INNER_SECONDS", "900"))
+    inner_cap = float(os.environ.get("CHESS_AR_INNER_SECONDS", "180"))
     timeout_s = max(600, int(math.ceil(inner_cap)) + 120)
 
     extra_files: list[Path] = []
@@ -661,7 +700,8 @@ def _cmd_eval(rest_args: list[str], gpu: str, cpu: float) -> int:
         log_path = worktree / "runs" / "_remote_logs" / f"{stamp}_eval.log"
 
     def _run(sb: modal.Sandbox, sid: str) -> int:
-        _sync_editable_files(sb, worktree, extra_files=extra_files)
+        needed_extra = _filter_changed_extra_files(sb, worktree, extra_files)
+        _sync_editable_files(sb, worktree, extra_files=needed_extra)
         py_path = (
             f"/workspace/{run_dir_rel}:/workspace"
             if run_dir_rel and (worktree / run_dir_rel / "model.py").is_file()
@@ -714,7 +754,7 @@ def _cmd_exec(rest_args: list[str], gpu: str, cpu: float) -> int:
     assert cmd_args, "modal_run.py exec requires a command after --"
 
     worktree = _resolve_worktree()
-    inner_cap = float(os.environ.get("CHESS_AR_INNER_SECONDS", "900"))
+    inner_cap = float(os.environ.get("CHESS_AR_INNER_SECONDS", "180"))
     timeout_s = int(math.ceil(inner_cap)) + 60
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
     log_path = worktree / "runs" / "_remote_logs" / f"{stamp}_exec.log"

@@ -387,6 +387,9 @@ def main() -> None:
     cfg = json.loads(cfg_path.read_text())
 
     device = get_device()
+    if device.type == "cuda":
+        torch.set_float32_matmul_precision("high")
+        torch.backends.cudnn.benchmark = True
     policy = PolicyNet(channels=int(cfg["channels"]), num_blocks=int(cfg["num_blocks"])).to(device)
     weights_spec = args.weights
     if weights_spec is None and args.run_dir:

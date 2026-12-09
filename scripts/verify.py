@@ -193,15 +193,23 @@ def verify_elo_ladder() -> None:
     )
     assert err < 120.0, f"Holdout Elo diverged from calibrated rating: {est} vs {ratings['ab-d1']}"
 
-    # Enforce <= 15 min hard cap and self-play-only rules on starter train.py
+    # Enforce <= 3 min default hard cap and self-play-only rules on starter train.py
     cap_res = subprocess.run(
+        ["uv", "run", "python", "train.py", "--seconds", "181"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cap_res.returncode != 0, "train.py should reject --seconds 181 (> 180s default hard cap)"
+    cap_res_hi = subprocess.run(
         ["uv", "run", "python", "train.py", "--seconds", "901"],
         cwd=REPO_ROOT,
         capture_output=True,
         text=True,
         check=False,
     )
-    assert cap_res.returncode != 0, "train.py should reject --seconds 901 (> 900s hard cap)"
+    assert cap_res_hi.returncode != 0, "train.py should reject --seconds 901"
 
     train_src = (REPO_ROOT / "train.py").read_text()
     for forbidden in ("ab_actions", "greedy_actions", "StockfishPool", "stockfish"):

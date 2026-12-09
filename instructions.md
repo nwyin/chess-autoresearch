@@ -18,7 +18,7 @@
 
 ## Research Budgets & Constraints
 - **Outer session budget**: fixed total wall-clock cap stated in your session prompt (`--outer-seconds`).
-- **Inner training budget**: hard ceiling per `train.py` run stated in your session prompt (`--inner-seconds` / `CHESS_AR_INNER_SECONDS`, default `900s`; shorter probes are allowed, and every run must train from scratch from random initialization with **no weight carry-over** across runs).
+- **Inner training budget**: hard ceiling per `train.py` run stated in your session prompt (`--inner-seconds` / `CHESS_AR_INNER_SECONDS`, default `180s`; shorter probes are allowed, and every run must train from scratch from random initialization with **no weight carry-over** across runs).
 - **Self-play / `BatchEnv` only**: during training, you may use `BatchEnv` (`reset`, `observe`, `step`, `random_actions`) and your own self-play / search / algorithms. You are **forbidden** from calling `greedy_actions`, `ab_actions`, `StockfishPool`, external chess engines, external datasets, opening books, or pretrained weights during training.
 - **Editable files**: `model.py`, `train.py`, and `config.json`. Do not edit `engine/` or `eval.py`.
 - **1-forward-pass evaluation contract**: `eval.py` evaluates `PolicyNet` in `model.py` using strictly **1 forward pass per move**: `logits = model(obs)` -> `(B, 4672)` masked `argmax`.

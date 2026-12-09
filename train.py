@@ -25,7 +25,7 @@ from engine.env import (
 )
 from model import PolicyNet, count_params, get_device, save_weights
 
-MAX_TRAIN_SECONDS = float(os.environ.get("CHESS_AR_INNER_SECONDS", "900"))
+MAX_TRAIN_SECONDS = float(os.environ.get("CHESS_AR_INNER_SECONDS", "180"))
 assert MAX_TRAIN_SECONDS > 0, f"Invalid CHESS_AR_INNER_SECONDS={MAX_TRAIN_SECONDS}"
 PIECE_MAT_WEIGHTS = np.array([1.0, 3.0, 3.0, 5.0, 9.0, 0.0], dtype=np.float32)
 
@@ -121,6 +121,9 @@ def main() -> None:
         cfg["tag"] = args.tag
 
     device = get_device()
+    if device.type == "cuda":
+        torch.set_float32_matmul_precision("high")
+        torch.backends.cudnn.benchmark = True
     run_dir = Path(args.run_dir) if args.run_dir else _make_run_dir(repo_root / "runs", cfg["tag"])
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "config.json").write_text(json.dumps(cfg, indent=2) + "\n")

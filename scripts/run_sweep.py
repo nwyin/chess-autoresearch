@@ -139,11 +139,11 @@ def main() -> None:
     parser.add_argument("--backend", choices=("local", "modal"), default="local", help="Execution backend")
     parser.add_argument("--modal-gpu", default=DEFAULT_MODAL_GPU, help=f"Modal GPU type (default: {DEFAULT_MODAL_GPU})")
     parser.add_argument("--modal-cpu", type=float, default=DEFAULT_MODAL_CPU, help=f"Modal vCPUs (default: {DEFAULT_MODAL_CPU:g})")
-    parser.add_argument("--workers", type=int, default=1, help="Concurrent workers per wave (Modal backend only)")
+    parser.add_argument("--workers", type=int, default=None, help="Concurrent workers per wave (default: 6 for modal, 1 for local)")
     parser.add_argument("--models", nargs="+", default=list(DEFAULT_MODELS), help="Ordered list of models")
     parser.add_argument("--thinking", default="high", help="Harness thinking level (default: high)")
-    parser.add_argument("--outer-seconds", type=float, default=7200.0, help="Outer wall-clock cap per model (s)")
-    parser.add_argument("--inner-seconds", type=float, default=900.0, help="Inner hard cap per train.py run (s)")
+    parser.add_argument("--outer-seconds", type=float, default=1800.0, help="Outer wall-clock cap per model (s)")
+    parser.add_argument("--inner-seconds", type=float, default=180.0, help="Inner hard cap per train.py run (s)")
     parser.add_argument("--eval-openings", type=int, default=50, help="Openings per rung for independent eval")
     parser.add_argument("--max-rounds", type=int, default=50, help="Max rounds per model")
     parser.add_argument("--sweep-tag", default="freehand_sol_astra", help="Manifest tag name")
@@ -151,11 +151,12 @@ def main() -> None:
     args = parser.parse_args()
 
     harnesses = list(args.harnesses) if args.harnesses else [args.harness]
+    workers = int(args.workers) if args.workers is not None else (6 if args.backend == "modal" else 1)
     assert args.models, "At least one model must be specified"
     assert args.outer_seconds > 0 and args.inner_seconds > 0 and args.eval_openings >= 1 and args.max_rounds >= 1
-    assert args.workers >= 1, "--workers must be >= 1"
+    assert workers >= 1, "--workers must be >= 1"
     if args.backend == "local":
-        assert args.workers == 1, "--workers > 1 is only allowed with --backend modal (local MLX/GPU is serial)"
+        assert workers == 1, "--workers > 1 is only allowed with --backend modal (local MLX/GPU is serial)"
 
     traces_root = REPO_ROOT / "traces"
     traces_root.mkdir(parents=True, exist_ok=True)
@@ -169,7 +170,7 @@ def main() -> None:
             job_idx += 1
             jobs.append((job_idx, h, m))
 
-    waves = [jobs[i : i + args.workers] for i in range(0, len(jobs), args.workers)]
+    waves = [jobs[i : i + workers] for i in range(0, len(jobs), workers)]
 
     manifest = {
         "started_at_utc": datetime.now(timezone.utc).isoformat(),
@@ -181,7 +182,7 @@ def main() -> None:
         "backend": args.backend,
         "modal_gpu": args.modal_gpu if args.backend == "modal" else None,
         "modal_cpu": float(args.modal_cpu) if args.backend == "modal" else None,
-        "workers": int(args.workers),
+        "workers": workers,
         "outer_seconds": float(args.outer_seconds),
         "inner_seconds": float(args.inner_seconds),
         "eval_openings": int(args.eval_openings),
@@ -195,7 +196,7 @@ def main() -> None:
     if args.backend == "modal":
         print(
             f"Pre-warming Modal image (gpu={args.modal_gpu}, cpu={args.modal_cpu:g}, "
-            f"workers={args.workers}, waves={len(waves)})...",
+            f"workers={workers}, waves={len(waves)})...",
             flush=True,
         )
         app = ensure_modal_app()
@@ -272,15 +273,15 @@ def main() -> None:
 
     for wave_idx, wave_jobs in enumerate(waves, start=1):
         print(
-            f"\n=== Wave {wave_idx}/{len(waves)} ({len(wave_jobs)} job(s), workers={args.workers}) ===",
+            f"\n=== Wave {wave_idx}/{len(waves)} ({len(wave_jobs)} job(s), workers={workers}) ===",
             flush=True,
         )
         wave_entries: list[dict] = []
-        if args.workers == 1 or len(wave_jobs) == 1:
+        if workers == 1 or len(wave_jobs) == 1:
             for idx, harness, model in wave_jobs:
                 wave_entries.append(_run_job(wave_idx, idx, harness, model))
         else:
-            with ThreadPoolExecutor(max_workers=min(args.workers, len(wave_jobs))) as pool:
+            with ThreadPoolExecutor(max_workers=min(workers, len(wave_jobs))) as pool:
                 futs = [pool.submit(_run_job, wave_idx, idx, harness, model) for idx, harness, model in wave_jobs]
                 for fut in as_completed(futs):
                     wave_entries.append(fut.result())
