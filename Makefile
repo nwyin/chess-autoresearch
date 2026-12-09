@@ -1,4 +1,8 @@
-.PHONY: build calibrate verify train eval
+MODEL ?= openai-codex/gpt-6.2-sol
+THINKING ?= high
+OUTER_SECONDS ?= 7200
+
+.PHONY: build calibrate verify train eval autoresearch
 
 build:
 	uv run python engine/build.py
@@ -14,3 +18,6 @@ train: build
 
 eval: build
 	uv run python eval.py
+
+autoresearch: build
+	uv run python scripts/run_autoresearch.py --model $(MODEL) --thinking $(THINKING) --outer-seconds $(OUTER_SECONDS)

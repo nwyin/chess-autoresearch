@@ -206,7 +206,17 @@ def verify_elo_ladder() -> None:
     train_src = (REPO_ROOT / "train.py").read_text()
     for forbidden in ("ab_actions", "greedy_actions", "StockfishPool", "stockfish"):
         assert forbidden not in train_src, f"Forbidden teacher reference {forbidden!r} in train.py"
-    print("[PASS] 900s hard cap & self-play-only invariant checks")
+
+    assert (REPO_ROOT / ".pi" / "guard.ts").exists(), "Missing .pi/guard.ts"
+    pi_help = subprocess.run(
+        ["uv", "run", "python", "scripts/run_autoresearch.py", "--help"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert pi_help.returncode == 0, f"run_autoresearch.py --help failed: {pi_help.stderr}"
+    print("[PASS] 900s hard cap, self-play-only, and Pi harness CLI checks")
 
 
 def verify_mlx_smoke_and_trace() -> None:

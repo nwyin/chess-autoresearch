@@ -1,16 +1,17 @@
 # chess-autoresearch
 
-Minimal, hackable 8x8 Standard Chess testbed in **C99 + MLX + Python** for studying autonomous research runs and agent behavior.
+Minimal, hackable 8x8 Standard Chess testbed in **C99 + MLX + Python** driven by **Pi** (`@earendil-works/pi-coding-agent`) for studying autonomous research runs and agent trajectories.
 
 ## Quickstart
 
 ```sh
 uv sync
-make build     # compiles engine/chess.c -> engine/libchess.dylib
-make verify    # CPW perft, rollout speed, AB + Stockfish + Elo ladder checks, 60s MLX train + eval
-make train     # runs starter PPO training (<= 900s cap) -> runs/<timestamp>_<tag>/
-make eval      # evaluates across calibrated 9-rung Elo ladder -> elo +/- 95% CI
-make calibrate # recalibrates engine/ladder.json against Stockfish UCI_Elo anchors
+make build        # compiles engine/chess.c -> engine/libchess.dylib
+make verify       # CPW perft, rollout speed, AB + Stockfish + Elo ladder checks, 60s MLX train + eval
+make train        # runs starter PPO training (<= 900s cap) -> runs/<timestamp>_<tag>/
+make eval         # evaluates across calibrated 9-rung Elo ladder -> elo +/- 95% CI
+make calibrate    # recalibrates engine/ladder.json against Stockfish UCI_Elo anchors
+make autoresearch MODEL=openai-codex/gpt-6.2-sol OUTER_SECONDS=7200
 ```
 
 ## Layout
@@ -19,4 +20,5 @@ make calibrate # recalibrates engine/ladder.json against Stockfish UCI_Elo ancho
 - `model.py`, `train.py`, `config.json` — starter `PolicyNet` (1 forward pass per move, NHWC `(B, 8, 8, 19) -> (B, 4672)`) and self-play MLX PPO trainer (`<= 900s` hard ceiling, from scratch).
 - `eval.py` — deterministic color-paired evaluator (`100` games per rung across the calibrated ladder by default), computes anchored `elo` + 95% CI and writes `eval.json`.
 - `instructions.md` — minimal task prompt (rules, shapes, 2h outer / <=15m inner / self-play-only constraints, `elo` objective).
+- `.pi/guard.ts`, `scripts/run_autoresearch.py` — Pi harness runner in an isolated git worktree with write guard (`model.py`, `train.py`, `config.json` only), native JSONL session + HTML transcript export, post-run audit, and independent frozen re-evaluation.
 - `scripts/backup_trace.py` — harness-agnostic raw trace & git-bundle archiver into `traces/` (plus optional mirror via `CHESS_AR_BACKUP_DIR`).
