@@ -233,7 +233,33 @@ def verify_elo_ladder() -> None:
         check=False,
     )
     assert hf_help.returncode == 0, f"archive_hf.py --help failed: {hf_help.stderr}"
-    print("[PASS] 900s hard cap, self-play-only, Pi harness, and dashboard/HF CLI checks")
+    sweep_help = subprocess.run(
+        ["uv", "run", "python", "scripts/run_sweep.py", "--help"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert sweep_help.returncode == 0, f"run_sweep.py --help failed: {sweep_help.stderr}"
+    eval_split_chk = subprocess.run(
+        [
+            "uv",
+            "run",
+            "python",
+            "-c",
+            "import numpy as np; from engine.env import generate_2ply_openings; "
+            "p1, _ = generate_2ply_openings(); "
+            "perm = np.random.default_rng(0).permutation(p1.size); "
+            "assert len(set(perm[:200]) & set(perm[200:])) == 0",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert eval_split_chk.returncode == 0, f"opening split check failed: {eval_split_chk.stderr}"
+    assert (REPO_ROOT / "scripts" / "harnesses.py").is_file(), "Missing scripts/harnesses.py"
+    print("[PASS] 900s hard cap, self-play-only, opening-split, harness, dashboard, and HF CLI checks")
 
 
 def verify_mlx_smoke_and_trace() -> None:

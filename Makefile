@@ -1,3 +1,4 @@
+HARNESS ?= pi
 MODEL ?= openai-codex/gpt-6.2-sol
 THINKING ?= high
 OUTER_SECONDS ?= 7200
@@ -23,7 +24,7 @@ eval: build
 	uv run python eval.py
 
 autoresearch: build
-	uv run python scripts/run_autoresearch.py --model $(MODEL) --thinking $(THINKING) --outer-seconds $(OUTER_SECONDS)
+	uv run python scripts/run_autoresearch.py --harness $(HARNESS) --model $(MODEL) --thinking $(THINKING) --outer-seconds $(OUTER_SECONDS)
 
 dashboard: build
 	uv run python scripts/dashboard.py --port $(DASHBOARD_PORT)

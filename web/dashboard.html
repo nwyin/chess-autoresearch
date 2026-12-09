@@ -227,6 +227,26 @@
       color: var(--muted);
     }
 
+    .axis-switch {
+      display: inline-flex;
+    }
+
+    .axis-switch button {
+      border-radius: 0;
+      padding: 4px 8px;
+      font-size: 12px;
+    }
+
+    .axis-switch button + button { margin-left: -1px; }
+    .axis-switch button:first-child { border-radius: 5px 0 0 5px; }
+    .axis-switch button:last-child { border-radius: 0 5px 5px 0; }
+    .axis-switch button[aria-pressed="true"] {
+      z-index: 1;
+      color: var(--best);
+      border-color: var(--best);
+      background: #f0fdfa;
+    }
+
     .legend {
       display: flex;
       align-items: center;
@@ -494,8 +514,13 @@
     <section class="card chart-card">
       <div class="card-head">
         <div>
-          <h2 class="card-title">Wall-Clock Time vs. Elo</h2>
+          <h2 class="card-title" id="chart-title">Wall Clock vs. Elo</h2>
           <div id="chart-sub" class="card-meta">Calibrated 9-rung ladder anchors shown as dashed lines</div>
+        </div>
+        <div class="axis-switch" role="group" aria-label="Chart X-axis">
+          <button type="button" data-xaxis="wall" aria-pressed="true">Wall Clock</button>
+          <button type="button" data-xaxis="tokens" aria-pressed="false">Tokens</button>
+          <button type="button" data-xaxis="cost" aria-pressed="false">Cost ($)</button>
         </div>
         <div class="legend">
           <span class="legend-item"><span class="swatch-line" style="background:var(--best);"></span>Best Frontier</span>
@@ -552,6 +577,7 @@
         selectedSession: null,
         selectedRun: null,
         autoRefresh: true,
+        xaxis: "wall",
         stateData: null,
         metricsCache: new Map(),
         fetchSeq: 0,
@@ -580,9 +606,9 @@
       }
 
       function fmtTokens(n) {
-        if (!n || !Number.isFinite(n)) return "0";
-        if (n >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
-        if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
+        if (!Number.isFinite(n)) return "—";
+        if (n >= 1e6) return `${Number((n / 1e6).toFixed(2))}M`;
+        if (n >= 1e3) return `${Number((n / 1e3).toFixed(1))}K`;
         return String(n);
       }
 
@@ -640,6 +666,7 @@
         }
 
         const parts = [sess.model || "unknown"];
+        if (sess.harness) parts.push(`harness:${sess.harness}`);
         if (sess.thinking) parts.push(`thinking:${sess.thinking}`);
         if (sess.audit_passed === true) parts.push("audit:PASS");
         if (sess.audit_passed === false) parts.push("audit:FAIL");
@@ -682,8 +709,8 @@
           el("kpi-best-elo").textContent = bestRun.eval.elo.toFixed(1);
           const ci = bestRun.eval.elo_ci95;
           const ciTxt = Array.isArray(ci) ? `[${ci[0].toFixed(0)}, ${ci[1].toFixed(0)}]` : "";
-          const ind = sess.independent_eval && typeof sess.independent_eval.elo === "number"
-            ? ` · verified ${sess.independent_eval.elo.toFixed(1)}`
+          const ind = Number.isFinite(sess.verified_elo)
+            ? ` · verified ${sess.verified_elo.toFixed(1)}`
             : "";
           el("kpi-best-sub").textContent = `${bestRun.tag} ${ciTxt}${ind}`;
         } else {
@@ -709,17 +736,30 @@
 
         const cost = Number(sess.cost_usd || 0);
         const totalTok = (sess.tokens && sess.tokens.totalTokens) || 0;
+        const compact = sess.tokens?.compaction_tokens;
+        const compactNote = compact > 0 ? ` (+${fmtTokens(compact)} compact)` : "";
         el("kpi-cost").textContent = sess.kind === "local" ? "local" : `$${cost.toFixed(3)}`;
         el("kpi-cost-sub").textContent = sess.kind === "local"
-          ? "no Pi usage"
-          : `${fmtTokens(totalTok)} tokens`;
+          ? "no usage recorded"
+          : `${fmtTokens(totalTok)} tokens${compactNote}`;
       }
 
       function renderChart(data) {
         const svg = el("elo-chart");
         const sess = data.session;
         const ladder = data.ladder || { ratings: {}, gauntlet: [] };
-        const runs = (sess && sess.runs) || [];
+        const axes = {
+          wall: { field: "wall_min", name: "Wall Clock", label: "Wall Clock (minutes)", tick: n => `${n}m` },
+          tokens: { field: "cum_tokens", name: "Cumulative Tokens", label: "Cumulative Tokens", tick: fmtTokens },
+          cost: { field: "cum_cost_usd", name: "Cumulative Cost", label: "Cumulative Cost ($)", tick: n => `$${n}` },
+        };
+        const axis = axes[state.xaxis];
+        const title = `${axis.name} vs. Elo`;
+        el("chart-title").textContent = title;
+        svg.setAttribute("aria-label", title);
+        el("chart-tooltip").style.display = "none";
+        const allRuns = sess?.runs || [];
+        const runs = allRuns.filter(r => Number.isFinite(r[axis.field]));
         const evaluated = runs.filter((r) => r.eval && typeof r.eval.elo === "number");
 
         const W = 880, H = 350;
@@ -727,13 +767,20 @@
         const pw = W - pad.left - pad.right;
         const ph = H - pad.top - pad.bottom;
 
-        // Determine X range in minutes.
-        const maxWall = runs.reduce((acc, r) => Math.max(acc, Number(r.wall_min || 0)), 0);
-        const capMin = sess && sess.outer_seconds_cap ? sess.outer_seconds_cap / 60.0 : 0;
-        let xMax = Math.max(5, maxWall * 1.15);
-        if (capMin > 0 && capMin <= Math.max(15, maxWall * 2.5)) {
-          xMax = Math.max(xMax, capMin);
+        const maxValue = runs.reduce((max, r) => Math.max(max, r[axis.field]), 0);
+        let xMax = maxValue || 1;
+        if (state.xaxis === "wall") {
+          const capMin = (sess?.outer_seconds_cap || 0) / 60;
+          xMax = Math.max(5, maxValue);
+          if (capMin <= Math.max(15, maxValue * 2.5)) xMax = Math.max(xMax, capMin);
         }
+        const targetStep = xMax / 6;
+        const magnitude = 10 ** Math.floor(Math.log10(targetStep));
+        const multiples = state.xaxis === "wall" ? [1, 2, 3, 5, 10] : [1, 2, 5, 10];
+        let step = magnitude * multiples.find(n => n * magnitude >= targetStep);
+        if (state.xaxis === "tokens") step = Math.max(1, step);
+        const xTicks = Math.ceil(xMax / step);
+        xMax = xTicks * step;
 
         // Determine Y range using evaluated Elos + relevant ladder rungs.
         let dataMin = 0;
@@ -777,17 +824,16 @@
         }
 
         // X grid & ticks.
-        const xTicks = 5;
         for (let i = 0; i <= xTicks; i++) {
           const xv = (xMax * i) / xTicks;
           const xx = xScale(xv).toFixed(1);
           out += `<line x1="${xx}" y1="${pad.top}" x2="${xx}" y2="${pad.top + ph}" stroke="#f3f3ee" stroke-width="1"/>`;
-          const lbl = xMax >= 20 ? xv.toFixed(0) : xv.toFixed(1);
-          out += `<text x="${xx}" y="${pad.top + ph + 18}" text-anchor="middle" fill="#6b6a64" font-family="var(--mono)" font-size="11">${lbl}m</text>`;
+          const lbl = axis.tick(Number(xv.toPrecision(10)));
+          out += `<text x="${xx}" y="${pad.top + ph + 18}" text-anchor="middle" fill="#6b6a64" font-family="var(--mono)" font-size="11">${lbl}</text>`;
         }
 
         // Axis labels.
-        out += `<text x="${pad.left + pw / 2}" y="${H - 4}" text-anchor="middle" fill="#6b6a64" font-size="11" font-family="var(--mono)">WALL CLOCK (MINUTES)</text>`;
+        out += `<text x="${pad.left + pw / 2}" y="${H - 4}" text-anchor="middle" fill="#6b6a64" font-size="11" font-family="var(--mono)">${axis.label}</text>`;
 
         // Chart frame baseline.
         out += `<line x1="${pad.left}" y1="${pad.top}" x2="${pad.left}" y2="${pad.top + ph}" stroke="#d4d4cc" stroke-width="1"/>`;
@@ -813,7 +859,7 @@
           let prevX = null;
           let prevY = null;
           for (const r of evaluated) {
-            const x = xScale(r.wall_min);
+            const x = xScale(r[axis.field]);
             const bestVal = r.best_elo_so_far != null ? r.best_elo_so_far : r.eval.elo;
             const y = yScale(bestVal);
             if (prevX == null) {
@@ -825,16 +871,16 @@
             prevY = y;
             curBest = bestVal;
           }
-          // Extend step horizontally to last wall time if active/newer non-eval run exists.
-          if (maxWall > evaluated[evaluated.length - 1].wall_min && curBest != null) {
-            pathD += ` L ${xScale(maxWall).toFixed(1)} ${prevY.toFixed(1)}`;
+          // Extend step horizontally to last recorded X value if active/newer non-eval run exists.
+          if (maxValue > evaluated[evaluated.length - 1][axis.field] && curBest != null) {
+            pathD += ` L ${xScale(maxValue).toFixed(1)} ${prevY.toFixed(1)}`;
           }
           out += `<path d="${pathD}" fill="none" stroke="#0f766e" stroke-width="2" stroke-linejoin="round"/>`;
         }
 
         // CI whiskers and run circles.
         for (const r of evaluated) {
-          const cx = xScale(r.wall_min);
+          const cx = xScale(r[axis.field]);
           const cy = yScale(r.eval.elo);
           const ci = r.eval.elo_ci95;
           if (Array.isArray(ci) && ci.length === 2) {
@@ -854,20 +900,21 @@
         // Marker for currently training (unevaluated) run on x-axis.
         for (const r of runs) {
           if (r.eval == null && r.status === "training") {
-            const cx = xScale(r.wall_min);
+            const cx = xScale(r[axis.field]);
             const cy = pad.top + ph - 8;
             out += `<circle class="run-pt" data-run="${esc(r.run_id)}" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4.5" fill="#15803d" stroke="#ffffff" stroke-width="1.5" style="cursor:pointer;"/>`;
           }
         }
 
+        const missingUsage = allRuns.length > 0 && runs.length === 0;
         if (runs.length === 0) {
-          out += `<text x="${pad.left + pw / 2}" y="${pad.top + ph / 2}" text-anchor="middle" fill="#6b6a64" font-size="13">No runs recorded yet in this session.</text>`;
+          out += `<text x="${pad.left + pw / 2}" y="${pad.top + ph / 2}" text-anchor="middle" fill="#6b6a64" font-size="13">${missingUsage ? `No ${axis.name.toLowerCase()} recorded for these runs.` : "No runs recorded yet in this session."}</text>`;
         }
 
         svg.innerHTML = out;
         el("chart-sub").textContent = evaluated.length
           ? `${evaluated.length} evaluated run(s) plotted · frontier ratchet in teal`
-          : "Waiting for first evaluated run (`eval.py`)";
+          : missingUsage ? "Wall Clock shows runs without usage data" : "Waiting for an evaluated run on this axis";
 
         const tip = el("chart-tooltip");
         const wrap = el("chart-wrap");
@@ -878,17 +925,20 @@
             const rid = node.getAttribute("data-run");
             const r = byId.get(rid);
             if (!r) return;
-            const eloLine = r.eval && typeof r.eval.elo === "number"
-              ? `Elo: ${r.eval.elo.toFixed(1)} (${Array.isArray(r.eval.elo_ci95) ? `${r.eval.elo_ci95[0].toFixed(0)}..${r.eval.elo_ci95[1].toFixed(0)}` : ""})`
-              : `Status: ${r.status}`;
+            const ci = r.eval?.elo_ci95;
+            const interval = Array.isArray(ci) && ci.length === 2 && ci.every(Number.isFinite)
+              ? `${ci[0].toFixed(0)} to ${ci[1].toFixed(0)}` : "—";
             const wr = r.latest_metric && typeof r.latest_metric.rand_winrate_cum === "number"
               ? `Rand WR: ${(r.latest_metric.rand_winrate_cum * 100).toFixed(1)}%`
               : "";
             tip.innerHTML = `
               <div><strong>${esc(r.tag)}</strong>${r.is_best ? " ★ BEST" : ""}</div>
               <div>${esc(r.run_id)}</div>
-              <div>Wall: ${r.wall_min.toFixed(2)}m</div>
-              <div>${esc(eloLine)}</div>
+              <div>Wall Clock: ${Number.isFinite(r.wall_min) ? `${r.wall_min.toFixed(2)}m` : "—"}</div>
+              <div>Cumulative Tokens: ${fmtTokens(r.cum_tokens)}</div>
+              <div>Cumulative Cost: ${Number.isFinite(r.cum_cost_usd) ? `$${r.cum_cost_usd.toFixed(3)}` : "—"}</div>
+              <div>Elo: ${fmtNum(r.eval?.elo)} · 95% CI: ${interval}</div>
+              ${r.eval ? "" : `<div>Status: ${esc(r.status)}</div>`}
               ${wr ? `<div>${esc(wr)}</div>` : ""}
             `;
             tip.style.display = "block";
@@ -912,7 +962,7 @@
       function renderRunsTable(data) {
         const tbody = el("runs-tbody");
         const sess = data.session;
-        const runs = (sess && sess.runs) || [];
+        const runs = sess?.runs || [];
         if (runs.length === 0) {
           tbody.innerHTML = `<tr><td colspan="6" class="empty-msg">No runs yet.</td></tr>`;
           return;
@@ -1138,6 +1188,13 @@
           state.timer = setInterval(() => refreshState(false), 3000);
         }
       }
+
+      const axisButtons = document.querySelectorAll("[data-xaxis]");
+      axisButtons.forEach(button => button.addEventListener("click", () => {
+        state.xaxis = button.dataset.xaxis;
+        axisButtons.forEach(b => b.setAttribute("aria-pressed", String(b === button)));
+        if (state.stateData) renderChart(state.stateData);
+      }));
 
       el("session-select").addEventListener("change", (ev) => {
         state.selectedSession = ev.target.value || null;

@@ -11,16 +11,19 @@ import os
 from pathlib import Path
 import re
 import sys
-import threading
 import time
 from urllib.parse import parse_qs, urlparse
 import webbrowser
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPTS_DIR.parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from engine.elo import load_ladder  # noqa: E402
+from harnesses import NormalizedEventTailer, find_event_files, lookup_usage_at  # noqa: E402
 
 SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 DASHBOARD_HTML = REPO_ROOT / "web" / "dashboard.html"
@@ -84,145 +87,7 @@ def _pid_alive(pid: int | None) -> bool:
         return False
 
 
-def _format_tool_activity(tool_name: str, args: object) -> str:
-    if not isinstance(args, dict):
-        return tool_name
-    if tool_name == "bash":
-        cmd = str(args.get("command") or "").strip().splitlines()[0] if args.get("command") else ""
-        return f"bash: {cmd[:80]}" if cmd else "bash"
-    if tool_name in ("edit", "write", "read"):
-        path = str(args.get("path") or args.get("file_path") or "").strip()
-        return f"{tool_name}: {path[-60:]}" if path else tool_name
-    return tool_name
-
-
-class _EventTailer:
-    """Incremental thread-safe tailer for Pi JSONL event logs per trace directory."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._sessions: dict[str, dict] = {}
-
-    def _new_state(self) -> dict:
-        return {
-            "offsets": {},  # file_path_str -> byte offset
-            "rounds": set(),
-            "assistant_turns": 0,
-            "tool_calls": {},
-            "guard_blocks": 0,
-            "usage": {
-                "input": 0,
-                "output": 0,
-                "cacheRead": 0,
-                "cacheWrite": 0,
-                "reasoning": 0,
-                "totalTokens": 0,
-                "cost_total": 0.0,
-            },
-            "current_activity": None,
-            "last_event_epoch": None,
-        }
-
-    def _ingest_event(self, state: dict, ev: dict, mtime: float) -> None:
-        state["last_event_epoch"] = max(state["last_event_epoch"] or 0.0, mtime)
-        etype = ev.get("type")
-        if etype == "message_end":
-            msg = ev.get("message") or {}
-            if msg.get("role") == "assistant":
-                state["assistant_turns"] += 1
-                for part in msg.get("content") or []:
-                    if isinstance(part, dict) and part.get("type") == "toolCall":
-                        name = str(part.get("name") or "unknown")
-                        state["tool_calls"][name] = state["tool_calls"].get(name, 0) + 1
-                usage = msg.get("usage") or {}
-                for k in ("input", "output", "cacheRead", "cacheWrite", "reasoning", "totalTokens"):
-                    state["usage"][k] += int(usage.get(k) or 0)
-                cost = usage.get("cost") or {}
-                state["usage"]["cost_total"] = round(
-                    state["usage"]["cost_total"] + float(cost.get("total") or 0.0), 6
-                )
-        elif etype == "tool_execution_start":
-            tool_name = str(ev.get("toolName") or "tool")
-            state["current_activity"] = _format_tool_activity(tool_name, ev.get("args"))
-        elif etype == "tool_execution_end":
-            if ev.get("isError"):
-                res = ev.get("result") or {}
-                txt = " ".join(
-                    str(p.get("text") or "")
-                    for p in (res.get("content") or [])
-                    if isinstance(p, dict)
-                )
-                if "Autoresearch guard:" in txt:
-                    state["guard_blocks"] += 1
-            state["current_activity"] = "thinking"
-        elif etype == "agent_end":
-            state["current_activity"] = "idle"
-
-    def snapshot(self, trace_dir: Path) -> dict:
-        key = str(trace_dir)
-        event_files = sorted((trace_dir / "raw").glob("pi_events_round_*.jsonl"))
-        if not event_files:
-            event_files = sorted(trace_dir.glob("pi_events_round_*.jsonl"))
-        with self._lock:
-            state = self._sessions.get(key)
-            if state is None:
-                state = self._new_state()
-                self._sessions[key] = state
-
-            # Detect any reset/truncation first.
-            reset_needed = False
-            for ef in event_files:
-                try:
-                    size = ef.stat().st_size
-                except OSError:
-                    continue
-                prev = state["offsets"].get(str(ef), 0)
-                if size < prev:
-                    reset_needed = True
-                    break
-            if reset_needed:
-                state = self._new_state()
-                self._sessions[key] = state
-
-            for ef in event_files:
-                state["rounds"].add(ef.name)
-                ef_key = str(ef)
-                offset = state["offsets"].get(ef_key, 0)
-                try:
-                    st = ef.stat()
-                    if st.st_size <= offset:
-                        continue
-                    with ef.open("rb") as fh:
-                        fh.seek(offset)
-                        chunk = fh.read()
-                except OSError:
-                    continue
-                nl_idx = chunk.rfind(b"\n")
-                if nl_idx == -1:
-                    continue
-                complete = chunk[: nl_idx + 1]
-                state["offsets"][ef_key] = offset + len(complete)
-                for raw_line in complete.decode("utf-8", errors="replace").splitlines():
-                    line = raw_line.strip()
-                    if not line:
-                        continue
-                    ev = _safe_json_loads(line)
-                    if ev is not None:
-                        self._ingest_event(state, ev, st.st_mtime)
-
-            return {
-                "rounds": len(state["rounds"]),
-                "assistant_turns": state["assistant_turns"],
-                "tool_calls": dict(state["tool_calls"]),
-                "total_tool_calls": sum(state["tool_calls"].values()),
-                "guard_blocks": state["guard_blocks"],
-                "usage": dict(state["usage"]),
-                "current_activity": state["current_activity"],
-                "last_event_epoch": state["last_event_epoch"],
-            }
-
-
-_TAILER = _EventTailer()
+_TAILER = NormalizedEventTailer()
 
 
 def _read_latest_metric(metrics_path: Path) -> tuple[dict | None, float | None]:
@@ -269,6 +134,31 @@ def _strip_eval(ev: dict | None) -> dict | None:
     }
 
 
+def _best_eval(rdir: Path, opponents: set[str]) -> tuple[dict | None, Path | None]:
+    best = None
+    best_path = None
+    best_rank = None
+    for path in sorted(rdir.glob("eval*.json")):
+        ev = _safe_read_json(path)
+        if not ev or "error" in ev:
+            continue
+        results = ev.get("results") or {}
+        if not isinstance(results, dict):
+            continue
+        elo = ev.get("elo")
+        rated = type(elo) in (int, float)
+        if not rated and not results:
+            continue
+        rank = (rated, opponents.issubset(results), elo if rated else 0, len(results))
+        if best_rank is None or rank > best_rank:
+            best, best_path, best_rank = ev, path, rank
+    return best, best_path
+
+
+def _ladder_opponents() -> set[str]:
+    return {name for name in load_ladder()["gauntlet"] if not name.startswith("sf")}
+
+
 def _compact_config(cfg: dict | None) -> dict | None:
     if cfg is None:
         return None
@@ -290,7 +180,7 @@ def _compact_config(cfg: dict | None) -> dict | None:
 
 
 def _discover_run_dirs(run_roots: list[Path]) -> dict[str, Path]:
-    """Return map run_id -> Path across roots, preferring directories with eval.json or newer mtime."""
+    """Return map run_id -> Path across roots, preferring directories with eval artifacts or newer mtime."""
     chosen: dict[str, Path] = {}
     for root in run_roots:
         if not root.is_dir():
@@ -306,8 +196,8 @@ def _discover_run_dirs(run_roots: list[Path]) -> dict[str, Path]:
             if prev is None:
                 chosen[entry.name] = entry
                 continue
-            prev_eval = (prev / "eval.json").is_file()
-            cur_eval = (entry / "eval.json").is_file()
+            prev_eval = any(prev.glob("eval*.json"))
+            cur_eval = any(entry.glob("eval*.json"))
             if cur_eval and not prev_eval:
                 chosen[entry.name] = entry
             elif cur_eval == prev_eval:
@@ -323,6 +213,7 @@ def _collect_runs(
     run_roots: list[Path],
     started_epoch: float | None,
     now: float,
+    usage_timeline: list[dict] | None = None,
 ) -> tuple[list[dict], float | None]:
     run_dirs = _discover_run_dirs(run_roots)
     if not run_dirs:
@@ -331,9 +222,10 @@ def _collect_runs(
     raw_items: list[dict] = []
     earliest_epoch: float | None = None
 
+    opponents = _ladder_opponents()
     for run_id, rdir in run_dirs.items():
         cfg = _compact_config(_safe_read_json(rdir / "config.json"))
-        ev_raw = _safe_read_json(rdir / "eval.json")
+        ev_raw, eval_path = _best_eval(rdir, opponents)
         ev = _strip_eval(ev_raw)
         latest_metric, metrics_mtime = _read_latest_metric(rdir / "metrics.jsonl")
 
@@ -344,11 +236,11 @@ def _collect_runs(
             dir_epoch = now
 
         eval_epoch: float | None = None
-        if ev is not None:
+        if ev is not None and eval_path is not None:
             eval_epoch = _parse_iso_epoch(ev.get("timestamp_utc"))
             if eval_epoch is None:
                 try:
-                    eval_epoch = (rdir / "eval.json").stat().st_mtime
+                    eval_epoch = eval_path.stat().st_mtime
                 except OSError:
                     eval_epoch = dir_epoch
 
@@ -395,6 +287,9 @@ def _collect_runs(
     anchor_epoch = started_epoch if started_epoch is not None else earliest_epoch
     for item in raw_items:
         pe = item["point_epoch"]
+        tokens, cost = lookup_usage_at(usage_timeline or [], pe)
+        item["cum_tokens"] = tokens
+        item["cum_cost_usd"] = round(cost, 6) if isinstance(cost, float) else cost
         if anchor_epoch is not None and pe is not None:
             item["wall_min"] = round(max(0.0, (pe - anchor_epoch) / 60.0), 3)
             item["train_start_min"] = round(
@@ -404,7 +299,7 @@ def _collect_runs(
             item["wall_min"] = 0.0
             item["train_start_min"] = 0.0
 
-    raw_items.sort(key=lambda r: (r["wall_min"], r["run_id"]))
+    raw_items.sort(key=lambda r: (r["point_epoch"], r["run_id"]))
 
     best_elo: float | None = None
     best_run_id: str | None = None
@@ -438,7 +333,9 @@ def _load_trace_session(trace_dir: Path, now: float, include_runs: bool) -> dict
     if not isinstance(started_epoch, (int, float)):
         started_epoch = _parse_iso_epoch(started_utc) or _parse_stamp_epoch(name)
 
-    pi_live = _TAILER.snapshot(trace_dir)
+    harness = str((meta or summary or {}).get("harness") or "pi")
+    has_events = bool(find_event_files(trace_dir))
+    pi_live = _TAILER.snapshot(trace_dir, harness=harness)
 
     if summary is not None:
         status = "done"
@@ -466,7 +363,9 @@ def _load_trace_session(trace_dir: Path, now: float, include_runs: bool) -> dict
     runs: list[dict] = []
     if include_runs:
         run_roots = [trace_dir / "worktree" / "runs", trace_dir / "runs", trace_dir / "raw" / "runs"]
-        runs, anchor_epoch = _collect_runs(run_roots, started_epoch, now)
+        runs, anchor_epoch = _collect_runs(
+            run_roots, started_epoch, now, usage_timeline=pi_live.get("usage_timeline")
+        )
         if started_epoch is None and anchor_epoch is not None:
             started_epoch = anchor_epoch
     else:
@@ -474,8 +373,9 @@ def _load_trace_session(trace_dir: Path, now: float, include_runs: bool) -> dict
         run_dirs = _discover_run_dirs([trace_dir / "worktree" / "runs", trace_dir / "runs", trace_dir / "raw" / "runs"])
         eval_count = 0
         best_elo: float | None = None
+        opponents = _ladder_opponents()
         for rdir in run_dirs.values():
-            ev = _safe_read_json(rdir / "eval.json")
+            ev, _ = _best_eval(rdir, opponents)
             if ev is not None:
                 eval_count += 1
                 elo = ev.get("elo")
@@ -493,43 +393,41 @@ def _load_trace_session(trace_dir: Path, now: float, include_runs: bool) -> dict
             None,
         )
 
-    # Prefer summary.json totals once finalized, otherwise live Pi event tail.
-    pi_stats = summary.get("pi_stats") if summary is not None else None
-    if summary is not None and isinstance(pi_stats, dict):
-        usage = pi_stats.get("usage") or {}
-        rounds = pi_stats.get("rounds", pi_live["rounds"])
-        assistant_turns = pi_stats.get("assistant_turns", pi_live["assistant_turns"])
-        tool_calls = pi_stats.get("tool_calls", pi_live["tool_calls"])
-        total_tool_calls = sum(tool_calls.values()) if isinstance(tool_calls, dict) else pi_live["total_tool_calls"]
-        guard_blocks = pi_stats.get("guard_blocks", pi_live["guard_blocks"])
-        cost_total = float(usage.get("cost_total") or 0.0)
+    stats = pi_live
+    usage = pi_live["usage"]
+    cost_total = usage.get("cost_total")
+    if not has_events and summary:
+        pi_stats = summary.get("pi_stats")
+        if isinstance(pi_stats, dict):
+            stats = pi_stats
+            usage = stats.get("usage") or {}
+            cost_total = usage.get("cost_total")
+        elif isinstance(summary.get("tokens"), dict):
+            stats = summary
+            usage = summary["tokens"]
+            cost_total = summary.get("cost_usd") or usage.get("cost_total")
+    tool_calls = stats.get("tool_calls")
+    if not isinstance(tool_calls, dict):
+        tool_calls = {}
+    activity = pi_live["current_activity"] or ("waiting" if status == "live" else "stopped")
+    if summary is not None:
         activity = str(summary.get("stop_reason") or "completed")
-    elif summary is not None and isinstance(summary.get("tokens"), dict):
-        usage = summary["tokens"]
-        rounds = summary.get("rounds", pi_live["rounds"])
-        assistant_turns = summary.get("assistant_turns", pi_live["assistant_turns"])
-        tool_calls = summary.get("tool_calls", pi_live["tool_calls"])
-        total_tool_calls = sum(tool_calls.values()) if isinstance(tool_calls, dict) else pi_live["total_tool_calls"]
-        guard_blocks = summary.get("guard_blocks", pi_live["guard_blocks"])
-        cost_total = float(summary.get("cost_usd") or usage.get("cost_total") or 0.0)
-        activity = str(summary.get("stop_reason") or "completed")
-    else:
-        usage = pi_live["usage"]
-        rounds = pi_live["rounds"]
-        assistant_turns = pi_live["assistant_turns"]
-        tool_calls = pi_live["tool_calls"]
-        total_tool_calls = pi_live["total_tool_calls"]
-        guard_blocks = pi_live["guard_blocks"]
-        cost_total = float(usage.get("cost_total") or 0.0)
-        activity = pi_live["current_activity"] or ("waiting" if status == "live" else "stopped")
 
-    audit_info = summary.get("audit") if summary and isinstance(summary.get("audit"), dict) else {}
+    audit_info = (summary or {}).get("audit")
+    audit_info = audit_info if isinstance(audit_info, dict) else {}
+    audit_passed = audit_info.get("passed", (summary or {}).get("audit_passed"))
+    ind_eval = (summary or {}).get("independent_eval")
+    verified_elo = None
+    if audit_passed is True and isinstance(ind_eval, dict) and "error" not in ind_eval:
+        if type(ind_eval.get("elo")) in (int, float):
+            verified_elo = ind_eval["elo"]
 
     out = {
         "session_name": name,
         "kind": "trace",
         "status": status,
         "model": model or "unknown",
+        "harness": harness,
         "thinking": thinking,
         "started_at_utc": started_utc,
         "started_at_epoch": started_epoch,
@@ -540,17 +438,18 @@ def _load_trace_session(trace_dir: Path, now: float, include_runs: bool) -> dict
         "runs_count": summary_runs_count,
         "evaluated_count": summary_eval_count,
         "best_elo": round(summary_best_elo, 2) if summary_best_elo is not None else None,
-        "rounds": rounds,
-        "assistant_turns": assistant_turns,
+        "rounds": stats.get("rounds", 0),
+        "assistant_turns": stats.get("assistant_turns", 0),
         "tool_calls": tool_calls,
-        "total_tool_calls": total_tool_calls,
-        "guard_blocks": guard_blocks,
+        "total_tool_calls": stats.get("total_tool_calls", sum(tool_calls.values())),
+        "guard_blocks": stats.get("guard_blocks", 0),
         "tokens": usage,
-        "cost_usd": round(cost_total, 4),
+        "cost_usd": round(float(cost_total or 0), 6),
         "current_activity": activity,
-        "audit_passed": audit_info.get("passed", summary.get("audit_passed") if summary else None),
+        "audit_passed": audit_passed,
+        "verified_elo": verified_elo,
         "audit_issues": audit_info.get("issues", summary.get("audit_issues") if summary else None),
-        "independent_eval": summary.get("independent_eval") if summary else None,
+        "independent_eval": ind_eval,
     }
     if include_runs:
         out["runs"] = runs
@@ -584,8 +483,9 @@ def _load_local_session(runs_root: Path, now: float, include_runs: bool) -> dict
         eval_count = 0
         best_elo = None
         anchor_epoch = None
+        opponents = _ladder_opponents()
         for rdir in run_dirs.values():
-            ev = _safe_read_json(rdir / "eval.json")
+            ev, _ = _best_eval(rdir, opponents)
             if ev is not None:
                 eval_count += 1
                 elo = ev.get("elo")

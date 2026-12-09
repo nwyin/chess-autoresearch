@@ -11,7 +11,7 @@ make verify       # CPW perft, rollout speed, AB + Stockfish + Elo ladder checks
 make train        # runs starter PPO training (<= 900s cap) -> runs/<timestamp>_<tag>/
 make eval         # evaluates across calibrated 9-rung Elo ladder -> elo +/- 95% CI
 make calibrate    # recalibrates engine/ladder.json against Stockfish UCI_Elo anchors
-make autoresearch MODEL=openai-codex/gpt-6.2-sol OUTER_SECONDS=7200
+make autoresearch HARNESS=pi MODEL=openai-codex/gpt-6.2-sol OUTER_SECONDS=7200
 make dashboard    # starts live HTTP dashboard on http://127.0.0.1:8765
 make archive-hf   # packs traces/ and uploads privately to HF Dataset repo
 ```
@@ -20,10 +20,10 @@ make archive-hf   # packs traces/ and uploads privately to HF Dataset repo
 
 - `engine/chess.c`, `engine/env.py`, `engine/stockfish.py`, `engine/elo.py`, `engine/ladder.json` — frozen C99 bitboard engine, batched rollouts, `random`, `greedy-*`, multithreaded `ab-*` alpha-beta search, Stockfish UCI pool (`sf-*`), and Stockfish-anchored 9-rung Bradley-Terry Elo ladder.
 - `model.py`, `train.py`, `config.json` — starter `PolicyNet` (1 forward pass per move, NHWC `(B, 8, 8, 19) -> (B, 4672)`) and self-play MLX PPO trainer (`<= 900s` hard ceiling, from scratch).
-- `eval.py` — deterministic color-paired evaluator (`100` games per rung across the calibrated ladder by default), computes anchored `elo` + 95% CI and writes `eval.json`.
+- `eval.py` — deterministic color-paired evaluator (`--opening-split search|holdout|all` across disjoint 200/200 2-ply pools, `100` games per rung across the calibrated ladder by default), computes anchored `elo` + 95% CI using frozen `_count_params`/`_load_weights` and writes `eval.json`.
 - `instructions.md` — minimal task prompt (rules, shapes, 2h outer / <=15m inner / self-play-only constraints, `elo` objective).
-- `.pi/guard.ts`, `scripts/run_autoresearch.py` — Pi harness runner in an isolated git worktree with write guard (`model.py`, `train.py`, `config.json` only), native JSONL session + HTML transcript export, post-run audit, and independent frozen re-evaluation.
-- `scripts/dashboard.py`, `web/dashboard.html` — zero-dependency live HTTP dashboard (`make dashboard`) plotting wall-clock time vs. Elo, frontier ratchet, ladder anchors, Pi session telemetry, and training curves.
+- `.pi/guard.ts`, `scripts/harnesses.py`, `scripts/run_autoresearch.py` — harness-agnostic runner (`--harness pi|freehand|codex|claude`) in an isolated git worktree with normalized event/compaction/cost accounting, HTML transcript export, checkpoint `model.py` + duration/forbidden-token audit, and blind `--opening-split holdout` independent re-evaluation.
+- `scripts/dashboard.py`, `web/dashboard.html` — zero-dependency live HTTP dashboard (`make dashboard`) plotting Elo vs. Wall Clock, Cumulative Tokens, and Cost (`$`), frontier ratchet, ladder anchors, harness telemetry, and training curves.
 - `scripts/run_sweep.py` — sequential multi-model Pi sweep orchestrator writing `traces/sweep_*.json` manifests.
 - `scripts/archive_hf.py` — standalone Hugging Face Dataset archiver (`make archive-hf`) packing `runs/` & raw events with zstd while keeping transcripts, diffs, and `repo.bundle` browsable.
 - `scripts/backup_trace.py` — harness-agnostic raw trace & git-bundle archiver into `traces/` (plus optional mirror via `CHESS_AR_BACKUP_DIR`).
