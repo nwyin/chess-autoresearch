@@ -156,7 +156,13 @@ def build_round_command(harness, *, model, thinking, worktree, instructions_path
             ]
             if repo_root is not None:
                 rr = Path(repo_root).resolve()
-                deny_reads.extend([rr / ".git", rr / "traces"])
+                deny_reads.append(rr / ".git")
+                traces_dir = rr / "traces"
+                cur_trace = Path(pi_sessions_dir).resolve().parent if pi_sessions_dir else None
+                if traces_dir.is_dir():
+                    for child in sorted(traces_dir.iterdir()):
+                        if cur_trace is None or child.resolve() != cur_trace:
+                            deny_reads.append(child)
             for dr in deny_reads:
                 if dr.exists():
                     cmd.extend(["--deny-read-path", str(dr)])

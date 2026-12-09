@@ -383,7 +383,7 @@ def run_independent_eval_remote(
     if rc != 0:
         raise RuntimeError(f"Remote independent eval failed with rc={rc}; see {dest_log}")
 
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(dir=os.environ.get("CHESS_AR_TMPDIR") or None) as tmp:
         tmp_path = Path(tmp)
         _pull_path(sb, "independent_eval.json", tmp_path, remote_root=remote_dir, check=True)
         pulled = tmp_path / "independent_eval.json"
@@ -609,7 +609,7 @@ def _cmd_train(rest_args: list[str], gpu: str, cpu: float) -> int:
             },
             workdir="/workspace",
         )
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=os.environ.get("CHESS_AR_TMPDIR") or None) as tmp:
             tmp_path = Path(tmp)
             pulled = _pull_path(sb, rel_run_dir, tmp_path, remote_root="/workspace", check=False)
             pulled_dir = tmp_path / rel_run_dir
@@ -736,7 +736,7 @@ def _cmd_eval(rest_args: list[str], gpu: str, cpu: float) -> int:
         if out_rel:
             _pull_path(sb, out_rel, worktree, remote_root="/workspace", check=False)
         elif run_dir_rel:
-            with tempfile.TemporaryDirectory() as tmp:
+            with tempfile.TemporaryDirectory(dir=os.environ.get("CHESS_AR_TMPDIR") or None) as tmp:
                 tmp_path = Path(tmp)
                 _pull_path(sb, run_dir_rel, tmp_path, remote_root="/workspace", check=False)
                 pulled_dir = tmp_path / run_dir_rel

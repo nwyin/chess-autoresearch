@@ -510,6 +510,7 @@ def main() -> None:
     round_env["TMPDIR"] = str(session_tmp)
     round_env["TMP"] = str(session_tmp)
     round_env["TEMP"] = str(session_tmp)
+    round_env["CHESS_AR_TMPDIR"] = str(session_tmp)
 
     t_start = time.monotonic()
     deadline = t_start + float(args.outer_seconds)

@@ -64,7 +64,11 @@ def _device_label(device: torch.device) -> str:
 
 
 def _git_meta(repo_root: Path, run_dir: Path, device: torch.device) -> dict:
+    has_git = shutil.which("git") is not None and (repo_root / ".git").exists()
+
     def run_git(*args: str) -> str:
+        if not has_git:
+            return ""
         res = subprocess.run(
             ["git", *args], cwd=repo_root, capture_output=True, text=True, check=False
         )
@@ -74,7 +78,7 @@ def _git_meta(repo_root: Path, run_dir: Path, device: torch.device) -> dict:
     branch = run_git("rev-parse", "--abbrev-ref", "HEAD")
     status = run_git("status", "--porcelain")
     dirty = bool(status)
-    if dirty:
+    if dirty and has_git:
         diff_res = subprocess.run(
             ["git", "diff", "HEAD"], cwd=repo_root, capture_output=True, text=True, check=False
         )
