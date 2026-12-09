@@ -95,7 +95,7 @@ def _extract_entry(model: str, rc: int, wall_s: float, trace_dir: Path | None) -
 
 def _print_scoreboard(results: list[dict]) -> None:
     print("\n=== Autoresearch Sweep Scoreboard ===", flush=True)
-    header = f"{'Model':<28} {'Trace':<30} {'Elo':>8} {'95% CI':>15} {'Runs':>5} {'Audit':>6} {'Wall(s)':>9} {'Tokens':>10} {'Stop'}"
+    header = f"{'Harness':<10} {'Model':<28} {'Trace':<30} {'Elo':>8} {'95% CI':>15} {'Runs':>5} {'Audit':>6} {'Wall(s)':>9} {'Tokens':>10} {'Stop'}"
     print(header, flush=True)
     print("-" * len(header), flush=True)
     for r in results:
@@ -111,8 +111,9 @@ def _print_scoreboard(results: list[dict]) -> None:
         tok_s = str(r.get("total_tokens") or "-")
         stop_s = str(r.get("stop_reason") or f"rc={r['rc']}")
         trace_s = str(r.get("trace_name") or "-")[:29]
+        harness_s = str(r.get("harness") or "-")[:9]
         print(
-            f"{r['model']:<28} {trace_s:<30} {elo_s:>8} {ci_s:>15} {r['runs_count']:>5} "
+            f"{harness_s:<10} {r['model']:<28} {trace_s:<30} {elo_s:>8} {ci_s:>15} {r['runs_count']:>5} "
             f"{audit_s:>6} {wall_s:>9} {tok_s:>10} {stop_s}",
             flush=True,
         )
@@ -126,7 +127,7 @@ def main() -> None:
     parser.add_argument("--outer-seconds", type=float, default=7200.0, help="Outer wall-clock cap per model (s)")
     parser.add_argument("--eval-openings", type=int, default=50, help="Openings per rung for independent eval")
     parser.add_argument("--max-rounds", type=int, default=50, help="Max rounds per model")
-    parser.add_argument("--sweep-tag", default="sol_astra_overnight", help="Manifest tag name")
+    parser.add_argument("--sweep-tag", default="freehand_sol_astra", help="Manifest tag name")
     parser.add_argument("--backup-dir", default=os.environ.get("CHESS_AR_BACKUP_DIR"), help="Optional trace mirror dir")
     args = parser.parse_args()
 

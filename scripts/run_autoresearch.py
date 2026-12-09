@@ -314,7 +314,7 @@ def main() -> None:
     parser.add_argument("--session", type=str, default=None, help="Session label for traces/ directory")
     parser.add_argument("--max-rounds", type=int, default=50, help="Max resume rounds within outer cap")
     parser.add_argument("--eval-openings", type=int, default=50, help="Openings per rung for independent post-run eval")
-    parser.add_argument("--no-guard", action="store_true", help="Disable .pi/guard.ts extension")
+    parser.add_argument("--no-guard", action="store_true", help="Disable write guard (.pi/guard.ts for pi; Seatbelt readonly for freehand)")
     parser.add_argument("--keep-worktree", action="store_true", help="Keep git worktree after archiving")
     parser.add_argument("--backup-dir", type=str, default=os.environ.get("CHESS_AR_BACKUP_DIR"))
     args = parser.parse_args()
@@ -354,7 +354,7 @@ def main() -> None:
     shutil.copy2(lib, worktree / "engine" / lib.name)
 
     session_uuid = str(uuid.uuid4())
-    guard_path = REPO_ROOT / ".pi" / "guard.ts" if args.harness == "pi" and not args.no_guard else None
+    guard_path = REPO_ROOT / ".pi" / "guard.ts" if not args.no_guard else None
     session_meta = {
         "session_label": safe_label,
         "harness": args.harness,
@@ -370,7 +370,7 @@ def main() -> None:
         "pid": os.getpid(),
     }
     (trace_dir / "session_meta.json").write_text(json.dumps(session_meta, indent=2) + "\n")
-    if guard_path is not None:
+    if args.harness == "pi" and guard_path is not None:
         assert guard_path.is_file(), f"Missing Pi guard extension: {guard_path}"
     session_ref = None
 
@@ -407,7 +407,7 @@ def main() -> None:
                 args.harness, model=args.model, thinking=args.thinking, worktree=worktree,
                 instructions_path=worktree / "instructions.md", prompt=prompt, round_idx=round_idx,
                 session_uuid=session_uuid, session_ref=session_ref, pi_sessions_dir=pi_sessions_dir,
-                guard_path=guard_path,
+                guard_path=guard_path, timeout_s=remaining,
             )
             r_t0 = time.monotonic()
             with ev_path.open("wb") as fout, err_path.open("wb") as ferr:
@@ -437,6 +437,8 @@ def main() -> None:
 
             parsed = parse_harness_events(event_files, harness=args.harness)
             session_ref = parsed.get("session_ref") or session_ref
+            if rc == 124:
+                timed_out = True
             r_dt = time.monotonic() - r_t0
             round_meta.append(
                 {"round": round_idx, "rc": rc, "timed_out": timed_out, "seconds": round(r_dt, 2)}
