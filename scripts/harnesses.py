@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+from datetime import datetime
 import html
 import json
 import os
@@ -147,21 +148,82 @@ def build_round_command(harness, *, model, thinking, worktree, instructions_path
             cmd.extend(["-b", "local"])
         return cmd, prompt.encode("utf-8")
 
+    codex_model = model.removeprefix("openai-codex/")
     body = prompt
     if first:
-        body = Path(instructions_path).read_text(encoding="utf-8") + "\n\n" + prompt
+        body = (
+            "You are a subagent. Don't run memo.\n\n"
+            + Path(instructions_path).read_text(encoding="utf-8")
+            + "\n\n"
+            + prompt
+        )
     cmd = ["codex", "exec"]
     if not first:
         cmd.append("resume")
-    cmd.extend(["--json", "--ignore-user-config"])
-    if first:
-        cmd.extend(["--sandbox", "workspace-write"])
-        body = "You are a subagent. Don't run memo.\n\n" + body
-    cmd.extend(["-c", 'approval_policy="never"', "-c", f'model_reasoning_effort="{thinking}"',
-                "-m", model])
+    cmd.extend(["--json", "--ignore-user-config", "--dangerously-bypass-approvals-and-sandbox"])
+    if thinking and thinking != "off":
+        cmd.extend(["-c", f'model_reasoning_effort="{thinking}"'])
+    cmd.extend(["-m", codex_model])
     cmd.extend(["-C", str(Path(worktree).resolve())] if first else [session_ref or "--last"])
     cmd.append("-")
     return cmd, body.encode("utf-8")
+
+
+def _codex_home() -> Path:
+    return Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
+
+
+def _parse_epoch(stamp, fallback: float) -> float:
+    if isinstance(stamp, (int, float)) and not isinstance(stamp, bool):
+        epoch = float(stamp)
+        return epoch / 1000.0 if epoch > 1e11 else epoch
+    if isinstance(stamp, str):
+        text = stamp.strip()
+        if text:
+            try:
+                epoch = float(text)
+                return epoch / 1000.0 if epoch > 1e11 else epoch
+            except ValueError:
+                pass
+            try:
+                return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                pass
+    return fallback
+
+
+def find_codex_rollout(session_ref: str | None, pi_sessions_dir: Path | None = None) -> Path | None:
+    candidates: list[Path] = []
+    if pi_sessions_dir is not None and pi_sessions_dir.is_dir():
+        if session_ref:
+            candidates.extend(p for p in pi_sessions_dir.rglob(f"*{session_ref}*.jsonl") if p.is_file())
+        if not candidates:
+            candidates.extend(p for p in pi_sessions_dir.rglob("rollout-*.jsonl") if p.is_file())
+    if session_ref:
+        sessions_root = _codex_home() / "sessions"
+        if sessions_root.is_dir():
+            candidates.extend(p for p in sessions_root.rglob(f"*{session_ref}*.jsonl") if p.is_file())
+    if not candidates:
+        return None
+    return max(set(candidates), key=lambda p: (p.stat().st_size, p.stat().st_mtime))
+
+
+def sync_codex_rollout(session_ref: str | None, pi_sessions_dir: Path) -> Path | None:
+    if not session_ref:
+        return None
+    sessions_root = _codex_home() / "sessions"
+    if not sessions_root.is_dir():
+        return None
+    matches = [p for p in sessions_root.rglob(f"*{session_ref}*.jsonl") if p.is_file()]
+    if not matches:
+        return None
+    src = max(matches, key=lambda p: (p.stat().st_mtime, p.stat().st_size))
+    pi_sessions_dir.mkdir(parents=True, exist_ok=True)
+    dst = pi_sessions_dir / src.name
+    tmp = pi_sessions_dir / f".{src.name}.tmp"
+    shutil.copy2(src, tmp)
+    tmp.replace(dst)
+    return dst
 
 
 def _tokens(raw, read_key, write_key, *, separate_cache=False):
@@ -266,6 +328,7 @@ class _Trace:
                          usage_timeline=[])
         self.consume = getattr(self, "_" + harness)
         self.freehand_counts = {}
+        self.codex_counts = {}
         self.freehand_assistant_usage = False
         self.claude_assistant_usage = False
         self.files = {}
@@ -331,6 +394,15 @@ class _Trace:
         calls[name] = calls.get(name, 0) + 1
         self.data["total_tool_calls"] += 1
 
+    def _apply_highwater_delta(self, store: dict, counts: dict) -> dict:
+        previous = store.setdefault(self.data["session_ref"], {})
+        deltas = {}
+        for key, amount in counts.items():
+            old = previous.get(key, 0)
+            previous[key] = max(amount, old)
+            deltas[key] = previous[key] - old
+        return deltas
+
     def record(self, counts):
         usage = self.data["usage"]
         for key, amount in counts.items():
@@ -348,13 +420,7 @@ class _Trace:
             stamp = ev.get("timestamp")
         if stamp is None:
             stamp = ev.get("ts")
-        try:
-            epoch = float(stamp)
-            if epoch > 1e11:
-                epoch /= 1000
-        except (ValueError, TypeError):
-            epoch = mtime
-        self.data["last_event_epoch"] = epoch
+        self.data["last_event_epoch"] = _parse_epoch(stamp, mtime)
         self.consume(ev, ev.get("type"))
 
     def _pi(self, ev, kind):
@@ -417,15 +483,16 @@ class _Trace:
                     self.data["assistant_turns"] += 1
         elif kind == "turn.completed":
             counts = _tokens(ev.get("usage") or {}, "cached_input_tokens", "cache_write_input_tokens")
-            uncached = max(0, counts["input"] - counts["cacheRead"] - counts["cacheWrite"])
+            counts["input"] = max(0, counts["input"] - counts["cacheRead"] - counts["cacheWrite"])
+            deltas = self._apply_highwater_delta(self.codex_counts, counts)
             self._record_cache_turn(
-                uncached_in=uncached,
-                cache_read=counts["cacheRead"],
-                cache_write=counts["cacheWrite"],
-                output=counts["output"],
-                cost_usd=float(counts.get("cost_total") or 0.0),
+                uncached_in=int(deltas.get("input") or 0),
+                cache_read=int(deltas.get("cacheRead") or 0),
+                cache_write=int(deltas.get("cacheWrite") or 0),
+                output=int(deltas.get("output") or 0),
+                cost_usd=float(deltas.get("cost_total") or 0.0),
             )
-            self.record(counts)
+            self.record(deltas)
         elif kind in ("error", "turn.failed"):
             self.data["errors"].append(_error_text(ev.get("error") or ev.get("message") or kind))
 
@@ -539,12 +606,7 @@ class _Trace:
                     }
                     counts["totalTokens"] = counts["input"] + counts["output"]
                     counts["cost_total"] = float(ev.get("costUsd") or 0.0)
-                previous = self.freehand_counts.setdefault(self.data["session_ref"], {})
-                deltas = {}
-                for key, amount in counts.items():
-                    old = previous.get(key, 0)
-                    previous[key] = max(amount, old)
-                    deltas[key] = previous[key] - old
+                deltas = self._apply_highwater_delta(self.freehand_counts, counts)
                 self._record_cache_turn(
                     uncached_in=int(deltas.get("input") or 0),
                     cache_read=int(deltas.get("cacheRead") or 0),
@@ -579,10 +641,131 @@ class _Trace:
         self.files[path] = (stat.st_dev, offset, stat.st_ino, stat.st_size, stat.st_mtime_ns)
 
 
+def _apply_codex_rollout(trace: _Trace, rollout_path: Path) -> None:
+    try:
+        st = rollout_path.stat()
+    except OSError:
+        return
+    acc = _Trace("codex")
+    seen_tot: tuple[int, ...] | None = None
+    prev_tot: tuple[int, ...] | None = None
+    calls = 0
+
+    with rollout_path.open("rb") as stream:
+        for line in stream:
+            try:
+                ev = json.loads(line)
+            except (ValueError, UnicodeError):
+                continue
+            if not isinstance(ev, dict):
+                continue
+            ev_type = ev.get("type")
+            if ev_type == "compacted":
+                acc._pending_compaction = {"source": "rollout_compacted"}
+                continue
+            if ev_type != "event_msg":
+                continue
+            payload = ev.get("payload")
+            if not isinstance(payload, dict):
+                continue
+            ptype = payload.get("type")
+            if ptype == "context_compacted":
+                acc._pending_compaction = {"source": "context_compacted"}
+                continue
+            if ptype != "token_count":
+                continue
+            info = payload.get("info")
+            if not isinstance(info, dict):
+                continue
+
+            tot_raw = info.get("total_token_usage") if isinstance(info.get("total_token_usage"), dict) else None
+            last_raw = info.get("last_token_usage") if isinstance(info.get("last_token_usage"), dict) else None
+            tot_tuple = None
+            if tot_raw is not None:
+                tot_tuple = tuple(
+                    int(tot_raw.get(k) or 0)
+                    for k in (
+                        "input_tokens",
+                        "cached_input_tokens",
+                        "cache_write_input_tokens",
+                        "output_tokens",
+                        "reasoning_output_tokens",
+                        "total_tokens",
+                    )
+                )
+                if tot_tuple == seen_tot or tot_tuple[5] == 0:
+                    continue
+                seen_tot = tot_tuple
+
+            if last_raw is not None:
+                in_tot = int(last_raw.get("input_tokens") or 0)
+                c_read = int(last_raw.get("cached_input_tokens") or 0)
+                c_write = int(last_raw.get("cache_write_input_tokens") or 0)
+                out_tot = int(last_raw.get("output_tokens") or 0)
+                reas = int(last_raw.get("reasoning_output_tokens") or 0)
+                tot = int(last_raw.get("total_tokens") or (in_tot + out_tot))
+            elif tot_tuple is not None:
+                base = prev_tot or (0, 0, 0, 0, 0, 0)
+                in_tot = max(0, tot_tuple[0] - base[0])
+                c_read = max(0, tot_tuple[1] - base[1])
+                c_write = max(0, tot_tuple[2] - base[2])
+                out_tot = max(0, tot_tuple[3] - base[3])
+                reas = max(0, tot_tuple[4] - base[4])
+                tot = max(0, tot_tuple[5] - base[5]) or (in_tot + out_tot)
+            else:
+                continue
+
+            if tot_tuple is not None:
+                prev_tot = tot_tuple
+            if tot <= 0 and (in_tot + out_tot) <= 0:
+                continue
+
+            uncached = max(0, in_tot - c_read - c_write)
+            acc.data["last_event_epoch"] = _parse_epoch(ev.get("timestamp"), st.st_mtime)
+            acc._record_cache_turn(
+                uncached_in=uncached,
+                cache_read=c_read,
+                cache_write=c_write,
+                output=out_tot,
+                cost_usd=0.0,
+            )
+            acc.record(
+                {
+                    "input": uncached,
+                    "output": out_tot,
+                    "cacheRead": c_read,
+                    "cacheWrite": c_write,
+                    "reasoning": reas,
+                    "totalTokens": tot,
+                    "cost_total": 0.0,
+                }
+            )
+            calls += 1
+
+    if calls >= 1:
+        trace.data["usage"] = acc.data["usage"]
+        trace.data["usage_timeline"] = acc.data["usage_timeline"]
+        trace.cache_timeline = acc.cache_timeline
+        if acc.data["last_event_epoch"] is not None:
+            cur_last = trace.data.get("last_event_epoch")
+            trace.data["last_event_epoch"] = (
+                max(float(cur_last), float(acc.data["last_event_epoch"]))
+                if isinstance(cur_last, (int, float))
+                else acc.data["last_event_epoch"]
+            )
+
+
 def parse_harness_events(event_files: list[Path], harness: str = "pi", *, include_cache_timeline: bool = False) -> dict:
     trace = _Trace(harness)
-    for path in sorted(set(event_files), key=_round_key):
+    ordered = sorted(set(event_files), key=_round_key)
+    for path in ordered:
         trace.read(path, path.stat())
+    if harness == "codex" and ordered:
+        first_p = ordered[0]
+        trace_dir = first_p.parent.parent if first_p.parent.name == "raw" else first_p.parent
+        rollout = find_codex_rollout(trace.data.get("session_ref"), trace_dir / "pi_sessions")
+        if rollout is not None:
+            _apply_codex_rollout(trace, rollout)
     trace.data["cache_summary"] = summarize_cache(trace.cache_timeline)
     if include_cache_timeline:
         trace.data["cache_timeline"] = list(trace.cache_timeline)
@@ -593,6 +776,7 @@ class NormalizedEventTailer:
     def __init__(self):
         self._lock = threading.Lock()
         self._traces = {}
+        self._rollout_fps = {}
 
     def snapshot(self, trace_dir: Path, harness: str = "pi", *, include_cache_timeline: bool = False) -> dict:
         key = (str(trace_dir.resolve()), harness)
@@ -613,12 +797,26 @@ class NormalizedEventTailer:
                 trace = None
             if trace is None:
                 trace = self._traces[key] = _Trace(harness)
+                self._rollout_fps.pop(key, None)
             updated = False
             for path, stat in stats.items():
                 if path not in trace.files or trace.files[path][3:] != (stat.st_size, stat.st_mtime_ns):
                     trace.read(path, stat)
                     updated = True
-            if updated or "cache_summary" not in trace.data:
+            rollout_changed = False
+            if harness == "codex":
+                rollout = find_codex_rollout(trace.data.get("session_ref"), trace_dir / "pi_sessions")
+                if rollout is not None:
+                    try:
+                        rst = rollout.stat()
+                        rfp = (str(rollout), rst.st_size, rst.st_mtime_ns)
+                    except OSError:
+                        rfp = None
+                    if rfp is not None and (updated or self._rollout_fps.get(key) != rfp):
+                        _apply_codex_rollout(trace, rollout)
+                        self._rollout_fps[key] = rfp
+                        rollout_changed = True
+            if updated or rollout_changed or "cache_summary" not in trace.data:
                 trace.data["cache_summary"] = summarize_cache(trace.cache_timeline)
             snap = copy.deepcopy(trace.data)
             if include_cache_timeline:
@@ -678,10 +876,28 @@ def export_transcript(harness, *, trace_dir, pi_sessions_dir, event_files, sessi
                         continue
                     if not isinstance(ev, dict):
                         continue
+                    if harness == "codex" and ev.get("type") == "item.started":
+                        continue
                     msg = ev.get("message") or ev.get("item") or ev
                     if isinstance(msg, dict):
                         label = msg.get("role") or msg.get("type") or "event"
-                        content = msg.get("text") or msg.get("command") or msg.get("content")
+                        if harness == "codex" and msg.get("type") == "command_execution":
+                            cmd_str = str(msg.get("command") or "")
+                            ec = msg.get("exit_code")
+                            out = str(msg.get("aggregated_output") or "")
+                            if len(out) > 8000:
+                                out = out[:4000] + "\n... [truncated; see Event details] ...\n" + out[-2000:]
+                            content = f"$ {cmd_str}\n[exit={ec}]"
+                            if out:
+                                content += f"\n{out}"
+                        elif harness == "codex" and msg.get("type") == "file_change" and isinstance(msg.get("changes"), list):
+                            content = "\n".join(
+                                f"{c.get('kind', 'edit')}: {c.get('path', '')}"
+                                for c in msg["changes"]
+                                if isinstance(c, dict)
+                            )
+                        else:
+                            content = msg.get("text") or msg.get("command") or msg.get("content")
                         if isinstance(content, list):
                             content = "\n".join(str(b.get("text") or b.get("name") or "")
                                                 for b in _blocks(content))

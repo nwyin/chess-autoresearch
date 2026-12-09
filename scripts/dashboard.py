@@ -180,6 +180,7 @@ def _session_fingerprint(trace_dir: Path, now: float) -> tuple:
         ("root", trace_dir, "pi_events_round_"),
         ("raw", trace_dir / "raw", "pi_events_round_"),
         ("raw", trace_dir / "raw", "events_round_"),
+        ("pi_sessions", trace_dir / "pi_sessions", "rollout-"),
     ):
         try:
             with os.scandir(directory) as it:

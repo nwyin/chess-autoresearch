@@ -30,6 +30,7 @@ from harnesses import (
     check_harness_binary,
     export_transcript,
     parse_harness_events,
+    sync_codex_rollout,
 )
 ALLOWED_EDIT_FILES = {"model.py", "train.py", "config.json"}
 FORBIDDEN_TRAIN_TOKENS = (
@@ -355,6 +356,7 @@ def main() -> None:
 
     session_uuid = str(uuid.uuid4())
     guard_path = REPO_ROOT / ".pi" / "guard.ts" if not args.no_guard else None
+    guard_enabled = bool(guard_path is not None and args.harness in ("pi", "freehand"))
     session_meta = {
         "session_label": safe_label,
         "harness": args.harness,
@@ -366,7 +368,7 @@ def main() -> None:
         "model": args.model,
         "thinking": args.thinking,
         "outer_seconds_cap": float(args.outer_seconds),
-        "guard_enabled": guard_path is not None,
+        "guard_enabled": guard_enabled,
         "pid": os.getpid(),
     }
     (trace_dir / "session_meta.json").write_text(json.dumps(session_meta, indent=2) + "\n")
@@ -437,6 +439,8 @@ def main() -> None:
 
             parsed = parse_harness_events(event_files, harness=args.harness)
             session_ref = parsed.get("session_ref") or session_ref
+            if args.harness == "codex" and session_ref:
+                sync_codex_rollout(session_ref, pi_sessions_dir)
             if rc == 124:
                 timed_out = True
             r_dt = time.monotonic() - r_t0
@@ -485,6 +489,8 @@ def main() -> None:
                 ind_eval = {"error": str(exc)}
 
         verified_elo, verified_elo_ci95 = compute_verified_result(audit, ind_eval)
+        if args.harness == "codex" and session_ref:
+            sync_codex_rollout(session_ref, pi_sessions_dir)
         pi_stats = parse_harness_events(event_files, harness=args.harness)
         session_ref = pi_stats.get("session_ref") or session_ref
 
@@ -511,7 +517,7 @@ def main() -> None:
             "outer_seconds_cap": float(args.outer_seconds),
             "wall_seconds": round(total_wall_s, 2),
             "stop_reason": stop_reason,
-            "guard_enabled": guard_path is not None,
+            "guard_enabled": guard_enabled,
             "rounds": round_meta,
             "pi_stats": pi_stats,
             "audit": audit,
