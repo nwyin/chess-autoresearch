@@ -446,6 +446,7 @@ def _load_trace_session(trace_dir: Path, now: float, include_runs: bool) -> dict
         "context_edits": stats.get("context_edits", 0),
         "context_reverts": stats.get("context_reverts", 0),
         "tokens": usage,
+        "cache": stats.get("cache_summary"),
         "cost_usd": round(float(cost_total or 0), 6),
         "current_activity": activity,
         "audit_passed": audit_passed,
@@ -642,6 +643,7 @@ def _trajectory_entry(loaded: dict) -> dict:
         "cost_usd": loaded.get("cost_usd", 0.0),
         "compaction_tokens": int(tokens.get("compaction_tokens") or 0),
         "context_edits": int(loaded.get("context_edits") or 0),
+        "cache": loaded.get("cache"),
         "param_count": param_count,
         "has_transcript": bool(loaded.get("has_transcript")),
         "transcript_url": loaded.get("transcript_url"),
@@ -773,6 +775,55 @@ def read_run_metrics(session_name: str, run_id: str, max_points: int = 120) -> t
     }
 
 
+def read_session_cache(session_name: str) -> tuple[int, dict]:
+    if not _is_safe_name(session_name):
+        return HTTPStatus.BAD_REQUEST, {"error": "Invalid session identifier"}
+    if session_name == "local":
+        return HTTPStatus.OK, {
+            "session_name": "local",
+            "harness": "local",
+            "model": "standalone runs/",
+            "started_at_epoch": None,
+            "cache_summary": None,
+            "turns": [],
+        }
+
+    traces_base = (REPO_ROOT / "traces").resolve()
+    trace_dir = (traces_base / session_name).resolve()
+    if not trace_dir.is_relative_to(traces_base) or not trace_dir.is_dir():
+        return HTTPStatus.NOT_FOUND, {"error": "Session not found"}
+
+    meta = _safe_read_json(trace_dir / "session_meta.json")
+    summary = _safe_read_json(trace_dir / "summary.json")
+    harness = str((meta or summary or {}).get("harness") or "pi")
+    model = str((meta or summary or {}).get("model") or "unknown")
+    started_utc = (meta or summary or {}).get("started_at_utc") or (summary or {}).get("timestamp_utc")
+    started_epoch = (meta or {}).get("started_at_epoch")
+    if not isinstance(started_epoch, (int, float)):
+        started_epoch = _parse_iso_epoch(started_utc) or _parse_stamp_epoch(session_name)
+
+    snap = _TAILER.snapshot(trace_dir, harness=harness, include_cache_timeline=True)
+    turns: list[dict] = []
+    for row in snap.get("cache_timeline") or []:
+        pt = dict(row)
+        ep = pt.get("epoch")
+        pt["wall_min"] = (
+            round(max(0.0, (float(ep) - float(started_epoch)) / 60.0), 2)
+            if isinstance(ep, (int, float)) and isinstance(started_epoch, (int, float))
+            else None
+        )
+        turns.append(pt)
+
+    return HTTPStatus.OK, {
+        "session_name": session_name,
+        "harness": harness,
+        "model": model,
+        "started_at_epoch": started_epoch,
+        "cache_summary": snap.get("cache_summary"),
+        "turns": turns,
+    }
+
+
 def _resolve_transcript_path(raw_path: str) -> Path | None:
     # Expect exactly /traces/<session>/transcript.html
     parts = [p for p in raw_path.split("/") if p]
@@ -836,6 +887,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             session_param = qs.get("session", [None])[0] or ""
             run_param = qs.get("run", [None])[0] or ""
             status, payload = read_run_metrics(session_param, run_param)
+            self._send_json(status, payload)
+            return
+
+        if path == "/api/cache":
+            session_param = qs.get("session", [None])[0] or ""
+            status, payload = read_session_cache(session_param)
             self._send_json(status, payload)
             return
 

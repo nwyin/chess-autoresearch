@@ -22,6 +22,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from dashboard import _collect_runs, _parse_iso_epoch, _parse_stamp_epoch, _safe_read_json  # noqa: E402
+from harnesses import find_event_files, parse_harness_events  # noqa: E402
 
 DEFAULT_REPO = os.environ.get("CHESS_AR_HF_REPO", "t14n/chess-autoresearch-traces")
 DEFAULT_SETUP_TAG = "2h-selfplay-v1"
@@ -97,8 +98,13 @@ def _build_session_and_run_rows(
         started_epoch = _parse_iso_epoch(started_at_utc) or _parse_stamp_epoch(name)
 
     audit = summary.get("audit") if isinstance(summary.get("audit"), dict) else {}
-    pi_stats = summary.get("pi_stats") if isinstance(summary.get("pi_stats"), dict) else {}
+    event_files = find_event_files(trace_dir)
+    if event_files:
+        pi_stats = parse_harness_events(event_files, harness=harness)
+    else:
+        pi_stats = summary.get("pi_stats") if isinstance(summary.get("pi_stats"), dict) else {}
     usage = pi_stats.get("usage") if isinstance(pi_stats.get("usage"), dict) else {}
+    cache_summary = pi_stats.get("cache_summary") if isinstance(pi_stats.get("cache_summary"), dict) else {}
     tool_calls = pi_stats.get("tool_calls") if isinstance(pi_stats.get("tool_calls"), dict) else {}
     best_run = summary.get("best_run") if isinstance(summary.get("best_run"), dict) else {}
     ind_summary = (
@@ -197,6 +203,14 @@ def _build_session_and_run_rows(
         "guard_blocks": pi_stats.get("guard_blocks", 0),
         "total_tokens": usage.get("totalTokens"),
         "cost_usd": usage.get("cost_total"),
+        "compaction_tokens": usage.get("compaction_tokens", 0),
+        "context_edits": pi_stats.get("context_edits", 0),
+        "cache_hit_pct": cache_summary.get("cache_hit_pct"),
+        "cache_read_tokens": cache_summary.get("cache_read_tokens"),
+        "cache_write_tokens": cache_summary.get("cache_write_tokens"),
+        "uncached_input_tokens": cache_summary.get("uncached_input_tokens"),
+        "cache_busts": cache_summary.get("cache_busts"),
+        "ttl_misses": cache_summary.get("ttl_misses"),
         "has_transcript": (trace_dir / "transcript.html").is_file(),
         "has_git_bundle": (trace_dir / "repo.bundle").is_file(),
     }

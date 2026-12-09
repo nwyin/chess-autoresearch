@@ -155,12 +155,16 @@
 
     .kpi-grid {
       display: grid;
-      grid-template-columns: repeat(5, minmax(0, 1fr));
+      grid-template-columns: repeat(6, minmax(0, 1fr));
       gap: 12px;
       margin-bottom: 16px;
     }
 
-    @media (max-width: 980px) {
+    @media (max-width: 1120px) {
+      .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+
+    @media (max-width: 720px) {
       .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
 
@@ -542,6 +546,33 @@
     tr.spotlit {
       background: #f0fdfa;
     }
+
+    .cache-notable {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 10px;
+      max-height: 116px;
+      overflow-y: auto;
+    }
+
+    .cache-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 8px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: #fafaf7;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--ink);
+    }
+
+    .cache-pill.bust { border-color: #fecaca; background: #fef2f2; color: #991b1b; }
+    .cache-pill.ttl { border-color: #fde68a; background: #fffbeb; color: #92400e; }
+    .cache-pill.compact { border-color: #bfdbfe; background: #eff6ff; color: #1e40af; }
+    .cache-pill.ctxedit { border-color: #ddd6fe; background: #f5f3ff; color: #5b21b6; }
   </style>
 </head>
 <body>
@@ -632,12 +663,13 @@
                 <th>Params</th>
                 <th>Wall</th>
                 <th>Tokens</th>
+                <th>Cache Hit</th>
                 <th>Cost</th>
                 <th>Transcript</th>
               </tr>
             </thead>
             <tbody id="compare-tbody">
-              <tr><td colspan="11" class="empty-msg">Loading trajectories…</td></tr>
+              <tr><td colspan="12" class="empty-msg">Loading trajectories…</td></tr>
             </tbody>
           </table>
         </div>
@@ -671,6 +703,11 @@
         <div id="kpi-cost" class="kpi-value">—</div>
         <div id="kpi-cost-sub" class="kpi-sub">0 tokens</div>
       </div>
+      <div class="card">
+        <div class="kpi-label">Prompt Cache</div>
+        <div id="kpi-cache" class="kpi-value">—</div>
+        <div id="kpi-cache-sub" class="kpi-sub">no cache data</div>
+      </div>
     </section>
 
     <section class="card chart-card">
@@ -694,6 +731,25 @@
         <svg id="elo-chart" class="main-chart" viewBox="0 0 880 350" role="img" aria-label="Wall-clock time vs Elo chart"></svg>
         <div id="chart-tooltip" class="tooltip"></div>
       </div>
+    </section>
+
+    <section id="cache-card" class="card chart-card" style="display:none;">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">Prompt Cache &amp; Context Timeline</h2>
+          <div id="cache-chart-sub" class="card-meta">Per-turn prompt composition across LLM calls</div>
+        </div>
+        <div class="legend">
+          <span class="legend-item"><span class="swatch" style="background:#0f766e;"></span>Cache Read</span>
+          <span class="legend-item"><span class="swatch" style="background:#d97706;"></span>Cache Write</span>
+          <span class="legend-item"><span class="swatch" style="background:#dc2626;"></span>Uncached In</span>
+        </div>
+      </div>
+      <div class="chart-wrap" id="cache-chart-wrap">
+        <svg id="cache-chart" class="main-chart" viewBox="0 0 880 185" role="img" aria-label="Prompt cache timeline"></svg>
+        <div id="cache-tooltip" class="tooltip"></div>
+      </div>
+      <div id="cache-notable" class="cache-notable"></div>
     </section>
 
     <section class="main-grid">
@@ -767,8 +823,10 @@
         stateData: null,
         compareData: null,
         metricsCache: new Map(),
+        cacheCache: new Map(),
         fetchSeq: 0,
         metricsSeq: 0,
+        cacheSeq: 0,
         timer: null,
       };
 
@@ -985,8 +1043,13 @@
 
         const totalCost = trajs.reduce((acc, t) => acc + Number(t.cost_usd || 0), 0);
         const totalTok = trajs.reduce((acc, t) => acc + Number(t.total_tokens || 0), 0);
+        const totalCacheRead = trajs.reduce((acc, t) => acc + Number(t.cache?.cache_read_tokens || 0), 0);
+        const totalPromptTok = trajs.reduce((acc, t) => acc + Number(t.cache?.prompt_tokens || 0), 0);
+        const cacheTxt = totalPromptTok > 0
+          ? ` · ${(100 * totalCacheRead / totalPromptTok).toFixed(1)}% cache hit`
+          : "";
         el("cmp-kpi-cost").textContent = `$${totalCost.toFixed(2)}`;
-        el("cmp-kpi-cost-sub").textContent = `${fmtTokens(totalTok)} total tokens`;
+        el("cmp-kpi-cost-sub").textContent = `${fmtTokens(totalTok)} tok${cacheTxt}`;
       }
 
       function renderCompareHarnessControls(data) {
@@ -1207,7 +1270,7 @@
         });
 
         if (trajs.length === 0) {
-          tbody.innerHTML = `<tr><td colspan="11" class="empty-msg">No trajectories match filter.</td></tr>`;
+          tbody.innerHTML = `<tr><td colspan="12" class="empty-msg">No trajectories match filter.</td></tr>`;
           return;
         }
 
@@ -1226,6 +1289,15 @@
 
           const bestTxt = typeof t.best_elo === "number" ? t.best_elo.toFixed(1) : "—";
           const paramsTxt = t.param_count != null ? fmtTokens(t.param_count) : "—";
+          const c = t.cache || {};
+          const cacheNotes = [];
+          if (c.cache_busts > 0) cacheNotes.push(`${c.cache_busts} bust`);
+          if (c.ttl_misses > 0) cacheNotes.push(`${c.ttl_misses} ttl`);
+          if (c.compactions > 0) cacheNotes.push(`${c.compactions} compact`);
+          if (c.context_edits > 0) cacheNotes.push(`${c.context_edits} ctx`);
+          const cacheCell = typeof c.cache_hit_pct === "number"
+            ? `<strong>${c.cache_hit_pct.toFixed(1)}%</strong>${cacheNotes.length ? `<span class="sub-id">${esc(cacheNotes.join(" · "))}</span>` : ""}`
+            : "—";
           const trCell = t.has_transcript && t.transcript_url
             ? `<a href="${esc(t.transcript_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">HTML ↗</a>`
             : "—";
@@ -1241,6 +1313,7 @@
               <td>${paramsTxt}</td>
               <td>${fmtDur(t.elapsed_s)}</td>
               <td>${fmtTokens(t.total_tokens)}</td>
+              <td>${cacheCell}</td>
               <td>$${Number(t.cost_usd || 0).toFixed(2)}</td>
               <td>${trCell}</td>
             </tr>
@@ -1350,6 +1423,8 @@
           el("kpi-activity-sub").textContent = "0 rounds · 0 tool calls";
           el("kpi-cost").textContent = "—";
           el("kpi-cost-sub").textContent = "0 tokens";
+          el("kpi-cache").textContent = "—";
+          el("kpi-cache-sub").textContent = "no cache data";
           return;
         }
 
@@ -1400,6 +1475,184 @@
         el("kpi-cost-sub").textContent = sess.kind === "local"
           ? "no usage recorded"
           : `${fmtTokens(totalTok)} tokens${compactNote}${ctxNote}`;
+
+        const cs = sess.cache;
+        if (sess.kind === "local" || !cs || typeof cs.cache_hit_pct !== "number") {
+          el("kpi-cache").textContent = "—";
+          el("kpi-cache-sub").textContent = sess.kind === "local" ? "no LLM calls" : "no cache events";
+        } else {
+          el("kpi-cache").textContent = `${cs.cache_hit_pct.toFixed(1)}%`;
+          const notes = [
+            `${fmtTokens(cs.cache_read_tokens)} read`,
+            `${fmtTokens(cs.uncached_input_tokens)} miss`,
+          ];
+          if (cs.cache_busts > 0) notes.push(`${cs.cache_busts} bust`);
+          if (cs.ttl_misses > 0) notes.push(`${cs.ttl_misses} ttl`);
+          if (cs.compactions > 0) notes.push(`${cs.compactions} compact`);
+          if (cs.context_edits > 0) notes.push(`${cs.context_edits} ctx`);
+          el("kpi-cache-sub").textContent = notes.join(" · ");
+        }
+      }
+
+      function renderCacheTimeline(cacheData) {
+        const card = el("cache-card");
+        const turns = (cacheData && cacheData.turns) || [];
+        if (!cacheData || turns.length === 0) {
+          card.style.display = "none";
+          return;
+        }
+        card.style.display = "";
+        const cs = cacheData.cache_summary || {};
+        const subParts = [
+          `${turns.length} LLM calls`,
+          `peak ${fmtTokens(cs.peak_ctx_tokens)} ctx`,
+        ];
+        if (cs.cache_busts > 0) subParts.push(`${cs.cache_busts} bust(s)`);
+        if (cs.ttl_misses > 0) subParts.push(`${cs.ttl_misses} TTL miss(es)`);
+        if (cs.compactions > 0) subParts.push(`${cs.compactions} compaction(s)`);
+        if (cs.context_edits > 0) {
+          const kept = typeof cs.context_edit_prefix_kept_avg_pct === "number"
+            ? ` (avg ${cs.context_edit_prefix_kept_avg_pct.toFixed(1)}% prefix kept)` : "";
+          subParts.push(`${cs.context_edits} context edit(s)${kept}`);
+        }
+        el("cache-chart-sub").textContent = subParts.join(" · ");
+
+        const W = 880, H = 185;
+        const pad = { left: 56, right: 24, top: 22, bottom: 28 };
+        const pw = W - pad.left - pad.right;
+        const ph = H - pad.top - pad.bottom;
+        const maxCtx = Math.max(1000, ...turns.map((t) => Number(t.ctx_tokens || 0)));
+        const targetYStep = maxCtx / 3;
+        const mag = 10 ** Math.floor(Math.log10(Math.max(1, targetYStep)));
+        const yStep = mag * ([1, 2, 5, 10].find((m) => m * mag >= targetYStep) || 10);
+        const yMax = Math.ceil(maxCtx / yStep) * yStep;
+        const sy = (v) => pad.top + ph - (Math.max(0, v) / Math.max(1, yMax)) * ph;
+
+        let out = "";
+        for (let yv = 0; yv <= yMax; yv += yStep) {
+          const yy = sy(yv).toFixed(1);
+          out += `<line x1="${pad.left}" y1="${yy}" x2="${W - pad.right}" y2="${yy}" stroke="#efefea" stroke-width="1"/>`;
+          out += `<text x="${pad.left - 8}" y="${Number(yy) + 4}" text-anchor="end" fill="#6b6a64" font-family="var(--mono)" font-size="10.5">${fmtTokens(yv)}</text>`;
+        }
+        out += `<line x1="${pad.left}" y1="${pad.top}" x2="${pad.left}" y2="${pad.top + ph}" stroke="#d4d4cc" stroke-width="1"/>`;
+        out += `<line x1="${pad.left}" y1="${pad.top + ph}" x2="${W - pad.right}" y2="${pad.top + ph}" stroke="#d4d4cc" stroke-width="1"/>`;
+
+        const slotW = pw / turns.length;
+        const barW = Math.max(1.5, Math.min(12, slotW * 0.78));
+        const xOff = (slotW - barW) / 2;
+        const byTurn = new Map();
+
+        const xTickStep = Math.max(1, Math.ceil(turns.length / 8));
+        for (let i = 0; i < turns.length; i++) {
+          const t = turns[i];
+          byTurn.set(String(t.turn), t);
+          const x = pad.left + i * slotW + xOff;
+          if (i % xTickStep === 0 || i === turns.length - 1) {
+            const label = t.wall_min != null ? `${Math.round(t.wall_min)}m` : `T${t.turn}`;
+            out += `<text x="${(x + barW / 2).toFixed(1)}" y="${pad.top + ph + 16}" text-anchor="middle" fill="#6b6a64" font-family="var(--mono)" font-size="10">${label}</text>`;
+          }
+          const cr = Number(t.cache_read || 0);
+          const cw = Number(t.cache_write || 0);
+          const ui = Number(t.uncached_in || 0);
+          const y0 = pad.top + ph;
+          const yCr = sy(cr);
+          const yCw = sy(cr + cw);
+          const yUi = sy(cr + cw + ui);
+
+          if (cr > 0) out += `<rect x="${x.toFixed(1)}" y="${yCr.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(0.5, y0 - yCr).toFixed(1)}" fill="#0f766e"/>`;
+          if (cw > 0) out += `<rect x="${x.toFixed(1)}" y="${yCw.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(0.5, yCr - yCw).toFixed(1)}" fill="#d97706"/>`;
+          if (ui > 0) out += `<rect x="${x.toFixed(1)}" y="${yUi.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(0.5, yCw - yUi).toFixed(1)}" fill="#dc2626"/>`;
+
+          const badgeMap = {
+            cache_bust: { ch: "!", color: "#dc2626" },
+            ttl_miss: { ch: "T", color: "#d97706" },
+            post_compaction: { ch: "C", color: "#2563eb" },
+            post_context_edit: { ch: "E", color: "#7c3aed" },
+          };
+          const flag = badgeMap[t.interaction];
+          if (flag) {
+            out += `<text x="${(x + barW / 2).toFixed(1)}" y="${Math.max(11, yUi - 4).toFixed(1)}" text-anchor="middle" fill="${flag.color}" font-family="var(--mono)" font-size="10" font-weight="700">${flag.ch}</text>`;
+          }
+          out += `<rect class="cache-hit-bar" data-turn="${t.turn}" x="${(pad.left + i * slotW).toFixed(1)}" y="${pad.top}" width="${Math.max(2, slotW).toFixed(1)}" height="${ph}" fill="transparent" style="cursor:crosshair;"/>`;
+        }
+
+        const svg = el("cache-chart");
+        svg.innerHTML = out;
+        const tip = el("cache-tooltip");
+        const wrap = el("cache-chart-wrap");
+        svg.querySelectorAll(".cache-hit-bar").forEach((rect) => {
+          rect.addEventListener("mouseenter", () => {
+            const t = byTurn.get(rect.getAttribute("data-turn"));
+            if (!t) return;
+            const keptTxt = typeof t.prefix_kept_pct === "number" ? `${t.prefix_kept_pct.toFixed(1)}%` : "—";
+            const compTxt = t.compaction_meta
+              ? `<div>Compact: ${fmtTokens(t.compaction_meta.tokens_before)} → ${fmtTokens(t.compaction_meta.est_after)}</div>`
+              : "";
+            const ceTxt = t.context_edit_meta
+              ? `<div>Ctx Edit: ${t.context_edit_meta.items_before}→${t.context_edit_meta.items_after} items (${fmtTokens(t.context_edit_meta.bytes_before)}→${fmtTokens(t.context_edit_meta.bytes_after)}B)</div>`
+              : "";
+            tip.innerHTML = `
+              <div><strong>Turn #${t.turn}</strong> (${esc(t.interaction)})</div>
+              <div>${t.wall_min != null ? `Wall: ${t.wall_min.toFixed(2)}m · ` : ""}Gap: ${Number(t.gap_s || 0).toFixed(1)}s</div>
+              <div>Context: ${fmtTokens(t.ctx_tokens)} · Hit: ${fmtNum(t.hit_pct)}%</div>
+              <div>Read: ${fmtTokens(t.cache_read)} · Uncached: ${fmtTokens(t.uncached_in)} · Write: ${fmtTokens(t.cache_write)}</div>
+              <div>Prefix Kept: ${keptTxt} · Cost: $${Number(t.cost_usd || 0).toFixed(4)}</div>
+              ${compTxt}${ceTxt}
+            `;
+            tip.style.display = "block";
+            const wrect = wrap.getBoundingClientRect();
+            const brect = rect.getBoundingClientRect();
+            const left = Math.min(wrect.width - 235, Math.max(8, brect.left - wrect.left + 10));
+            tip.style.left = `${left}px`;
+            tip.style.top = `8px`;
+          });
+          rect.addEventListener("mouseleave", () => {
+            tip.style.display = "none";
+          });
+        });
+
+        const notableBox = el("cache-notable");
+        const notable = cs.notable_events || [];
+        if (notable.length === 0) {
+          notableBox.innerHTML = `<span class="card-meta">Zero cache busts, TTL expiries, or compactions observed.</span>`;
+        } else {
+          const clsMap = {
+            cache_bust: "bust",
+            ttl_miss: "ttl",
+            post_compaction: "compact",
+            post_context_edit: "ctxedit",
+          };
+          notableBox.innerHTML = notable.map((n) => {
+            const cls = clsMap[n.interaction] || "";
+            const kept = typeof n.prefix_kept_pct === "number" ? ` · ${n.prefix_kept_pct.toFixed(0)}% prefix` : "";
+            return `<span class="cache-pill ${cls}"><strong>T${n.turn}</strong> ${esc(n.interaction)} · ${fmtNum(n.hit_pct)}% hit${kept} (${fmtTokens(n.uncached_in)} new)</span>`;
+          }).join("");
+        }
+      }
+
+      async function loadSessionCache(sessObj, forceReload) {
+        if (!sessObj || sessObj.kind === "local") {
+          el("cache-card").style.display = "none";
+          return;
+        }
+        const sname = sessObj.session_name;
+        if (!forceReload && state.cacheCache.has(sname) && sessObj.status !== "live") {
+          renderCacheTimeline(state.cacheCache.get(sname));
+          return;
+        }
+        const seq = ++state.cacheSeq;
+        try {
+          const res = await fetch(`/api/cache?session=${encodeURIComponent(sname)}`, { cache: "no-store" });
+          if (!res.ok) return;
+          const cdata = await res.json();
+          if (seq !== state.cacheSeq) return;
+          state.cacheCache.set(sname, cdata);
+          if (state.stateData?.active_session === sname) {
+            renderCacheTimeline(cdata);
+          }
+        } catch (_err) {
+          // Ignore transient polling errors.
+        }
       }
 
       function renderChart(data) {
@@ -1851,6 +2104,7 @@
           renderKpis(data);
           renderChart(data);
           renderRunsTable(data);
+          loadSessionCache(data.session, Boolean(forceMetrics));
 
           if (state.selectedRun) {
             const selObj = runs.find((r) => r.run_id === state.selectedRun);
