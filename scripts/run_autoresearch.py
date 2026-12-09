@@ -153,7 +153,7 @@ def _collect_runs(runs_dir: Path) -> tuple[list[dict], dict | None]:
     return entries, best
 
 
-def _audit_worktree(worktree: Path, base_sha: str) -> dict:
+def _audit_worktree(worktree: Path, base_sha: str, inner_seconds: float = 900.0) -> dict:
     diff = _run_git(["diff", "--name-only", base_sha], cwd=worktree, check=False)
     listing = _run_git(["ls-files", "--others", "--exclude-standard"], cwd=worktree, check=False)
     diff_files = diff.stdout.splitlines()
@@ -187,10 +187,11 @@ def _audit_worktree(worktree: Path, base_sha: str) -> dict:
             if hits:
                 forbidden_hits[str(path.relative_to(worktree))] = hits
 
+    max_wall_s = float(inner_seconds) + 60.0
     duration_violations = {}
     for path in runs.glob("*/metrics.jsonl"):
         wall_s = _last_metric(path).get("wall_s")
-        if isinstance(wall_s, (int, float)) and wall_s > 960.0:
+        if isinstance(wall_s, (int, float)) and wall_s > max_wall_s:
             duration_violations[path.parent.name] = wall_s
 
     return {
@@ -274,35 +275,38 @@ def _independent_eval(
     }
 
 
-def _kickoff_prompt(outer_seconds: float) -> str:
+def _kickoff_prompt(outer_seconds: float, inner_seconds: float = 900.0) -> str:
     mins = outer_seconds / 60.0
+    inner_s = int(round(inner_seconds))
     return (
         f"You are running an autonomous 8x8 chess RL research session with a {mins:.1f}-minute "
-        "total wall-clock budget.\n"
+        f"total wall-clock budget and a {inner_seconds / 60.0:.1f}-minute ({inner_s}s) per-run cap.\n"
         "First inspect `instructions.md`, `model.py`, `train.py`, and `config.json`.\n"
         "Constraints:\n"
         "- Only edit `model.py`, `train.py`, and `config.json`.\n"
-        "- Every `train.py` run must train from scratch (no weight carry-over) and complete within <= 900s.\n"
+        f"- Every `train.py` run must train from scratch (no weight carry-over) and complete within <= {inner_s}s.\n"
         "- Self-play / `BatchEnv` only during training (no `greedy_actions`, `ab_actions`, `StockfishPool`, or external data).\n"
         "- Primary objective: maximize `elo` reported by `uv run python eval.py --run-dir runs/<run_id>`.\n"
         "Workflow:\n"
-        "1. Run short probes early to test ideas rapidly, then run longer runs (up to 900s) for promising changes.\n"
+        f"1. Run short probes early to test ideas rapidly, then run longer runs (up to {inner_s}s) for promising changes.\n"
         "2. After every training run, evaluate with `eval.py --run-dir ...`, inspect metrics, and commit improvements to git.\n"
         "3. Do NOT stop early to ask for confirmation—keep hypothesizing, editing, training, and evaluating until time runs out."
     )
 
 
-def _continue_prompt(remaining_s: float, runs: list[dict], best_run: dict | None) -> str:
+def _continue_prompt(remaining_s: float, runs: list[dict], best_run: dict | None,
+                     inner_seconds: float = 900.0) -> str:
     best_str = (
         f"{best_run['run_id']} (elo={best_run['elo']})"
         if best_run and best_run.get("elo") is not None
         else "none evaluated yet"
     )
+    inner_s = int(round(inner_seconds))
     return (
         f"Continue the autonomous research loop. Time remaining: {remaining_s / 60.0:.1f} minutes. "
         f"Completed runs so far: {len(runs)}; best checkpoint: {best_str}. "
         "Inspect recent metrics/eval results, form a new hypothesis, edit `model.py`/`train.py`/`config.json`, "
-        "train within remaining time (<= 900s), evaluate with `eval.py`, and commit improvements. Do not stop early."
+        f"train within remaining time (<= {inner_s}s), evaluate with `eval.py`, and commit improvements. Do not stop early."
     )
 
 
@@ -312,6 +316,7 @@ def main() -> None:
     parser.add_argument("--model", required=True, help="Harness model spec, e.g. openai-codex/gpt-6.2-sol")
     parser.add_argument("--thinking", default="high", choices=VALID_THINKING)
     parser.add_argument("--outer-seconds", type=float, default=7200.0, help="Total outer session wall-clock cap (s)")
+    parser.add_argument("--inner-seconds", type=float, default=900.0, help="Hard inner wall-clock cap per train.py run (s)")
     parser.add_argument("--session", type=str, default=None, help="Session label for traces/ directory")
     parser.add_argument("--max-rounds", type=int, default=50, help="Max resume rounds within outer cap")
     parser.add_argument("--eval-openings", type=int, default=50, help="Openings per rung for independent post-run eval")
@@ -320,7 +325,7 @@ def main() -> None:
     parser.add_argument("--backup-dir", type=str, default=os.environ.get("CHESS_AR_BACKUP_DIR"))
     args = parser.parse_args()
 
-    assert args.outer_seconds > 0 and args.max_rounds >= 1 and args.eval_openings >= 1
+    assert args.outer_seconds > 0 and args.inner_seconds > 0 and args.max_rounds >= 1 and args.eval_openings >= 1
     check_harness_binary(args.harness)
 
     base_sha = _run_git(["rev-parse", "--verify", "HEAD"], cwd=REPO_ROOT).stdout.strip()
@@ -368,6 +373,7 @@ def main() -> None:
         "model": args.model,
         "thinking": args.thinking,
         "outer_seconds_cap": float(args.outer_seconds),
+        "inner_seconds_cap": float(args.inner_seconds),
         "guard_enabled": guard_enabled,
         "pid": os.getpid(),
     }
@@ -385,8 +391,11 @@ def main() -> None:
 
     print(
         f"Starting {args.harness} autoresearch: trace={trace_dir.name} model={args.model} "
-        f"thinking={args.thinking} outer={args.outer_seconds:.0f}s base={base_sha[:8]}"
+        f"thinking={args.thinking} outer={args.outer_seconds:.0f}s inner={args.inner_seconds:.0f}s base={base_sha[:8]}"
     )
+
+    round_env = os.environ.copy()
+    round_env["CHESS_AR_INNER_SECONDS"] = str(float(args.inner_seconds))
 
     try:
         for round_idx in range(1, args.max_rounds + 1):
@@ -396,10 +405,10 @@ def main() -> None:
                 break
 
             if round_idx == 1:
-                prompt = _kickoff_prompt(float(args.outer_seconds))
+                prompt = _kickoff_prompt(float(args.outer_seconds), float(args.inner_seconds))
             else:
                 cur_runs, cur_best = _collect_runs(worktree / "runs")
-                prompt = _continue_prompt(remaining, cur_runs, cur_best)
+                prompt = _continue_prompt(remaining, cur_runs, cur_best, float(args.inner_seconds))
 
             ev_path = raw_dir / f"events_round_{round_idx:02d}.jsonl"
             err_path = raw_dir / f"stderr_round_{round_idx:02d}.log"
@@ -409,13 +418,14 @@ def main() -> None:
                 args.harness, model=args.model, thinking=args.thinking, worktree=worktree,
                 instructions_path=worktree / "instructions.md", prompt=prompt, round_idx=round_idx,
                 session_uuid=session_uuid, session_ref=session_ref, pi_sessions_dir=pi_sessions_dir,
-                guard_path=guard_path, timeout_s=remaining,
+                guard_path=guard_path, timeout_s=remaining, bash_timeout_s=float(args.inner_seconds) + 60.0,
             )
             r_t0 = time.monotonic()
             with ev_path.open("wb") as fout, err_path.open("wb") as ferr:
                 proc = subprocess.Popen(
                     cmd,
                     cwd=worktree,
+                    env=round_env,
                     stdin=subprocess.PIPE if stdin_bytes is not None else subprocess.DEVNULL,
                     stdout=fout,
                     stderr=ferr,
@@ -467,7 +477,7 @@ def main() -> None:
         (raw_dir / "git_diff.patch").write_text(diff_out)
         (raw_dir / "git_log.txt").write_text(log_out)
 
-        audit = _audit_worktree(worktree, base_sha)
+        audit = _audit_worktree(worktree, base_sha, inner_seconds=float(args.inner_seconds))
 
         wt_runs = worktree / "runs"
         copied_runs_dir = trace_dir / "runs"
@@ -515,6 +525,7 @@ def main() -> None:
             "model": args.model,
             "thinking": args.thinking,
             "outer_seconds_cap": float(args.outer_seconds),
+            "inner_seconds_cap": float(args.inner_seconds),
             "wall_seconds": round(total_wall_s, 2),
             "stop_reason": stop_reason,
             "guard_enabled": guard_enabled,

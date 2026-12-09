@@ -84,7 +84,8 @@ def check_harness_binary(harness: str) -> str:
 
 def build_round_command(harness, *, model, thinking, worktree, instructions_path, prompt,
                         round_idx, session_uuid, session_ref, pi_sessions_dir, guard_path,
-                        timeout_s: float | None = None) -> tuple[list[str], bytes | None]:
+                        timeout_s: float | None = None,
+                        bash_timeout_s: float = 960.0) -> tuple[list[str], bytes | None]:
     _validate(harness)
     if harness == "pi":
         cmd = ["pi", "-p", "--mode", "json", "--session-dir", str(pi_sessions_dir),
@@ -118,7 +119,7 @@ def build_round_command(harness, *, model, thinking, worktree, instructions_path
             "--no-context-files",
             "--no-snapshots",
             "--bash-timeout",
-            "960",
+            str(max(30, int(round(bash_timeout_s)))),
             "--cache-retention",
             "short",
             "--model",

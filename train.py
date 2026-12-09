@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import time
@@ -23,7 +24,8 @@ from engine.env import (
 )
 from model import PolicyNet, count_params, save_weights
 
-MAX_TRAIN_SECONDS = 900.0
+MAX_TRAIN_SECONDS = float(os.environ.get("CHESS_AR_INNER_SECONDS", "900"))
+assert MAX_TRAIN_SECONDS > 0, f"Invalid CHESS_AR_INNER_SECONDS={MAX_TRAIN_SECONDS}"
 PIECE_MAT_WEIGHTS = np.array([1.0, 3.0, 3.0, 5.0, 9.0, 0.0], dtype=np.float32)
 
 

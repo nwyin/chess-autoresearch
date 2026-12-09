@@ -182,6 +182,7 @@ def _build_session_and_run_rows(
         "started_at_utc": started_at_utc,
         "timestamp_utc": summary.get("timestamp_utc"),
         "outer_seconds_cap": summary.get("outer_seconds_cap"),
+        "inner_seconds_cap": summary.get("inner_seconds_cap"),
         "wall_seconds": summary.get("wall_seconds"),
         "stop_reason": summary.get("stop_reason"),
         "audit_passed": audit.get("passed"),

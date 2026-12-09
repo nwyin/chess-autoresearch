@@ -125,6 +125,7 @@ def main() -> None:
     parser.add_argument("--models", nargs="+", default=list(DEFAULT_MODELS), help="Ordered list of models")
     parser.add_argument("--thinking", default="high", help="Harness thinking level (default: high)")
     parser.add_argument("--outer-seconds", type=float, default=7200.0, help="Outer wall-clock cap per model (s)")
+    parser.add_argument("--inner-seconds", type=float, default=900.0, help="Inner hard cap per train.py run (s)")
     parser.add_argument("--eval-openings", type=int, default=50, help="Openings per rung for independent eval")
     parser.add_argument("--max-rounds", type=int, default=50, help="Max rounds per model")
     parser.add_argument("--sweep-tag", default="freehand_sol_astra", help="Manifest tag name")
@@ -132,7 +133,7 @@ def main() -> None:
     args = parser.parse_args()
 
     assert args.models, "At least one model must be specified"
-    assert args.outer_seconds > 0 and args.eval_openings >= 1 and args.max_rounds >= 1
+    assert args.outer_seconds > 0 and args.inner_seconds > 0 and args.eval_openings >= 1 and args.max_rounds >= 1
 
     traces_root = REPO_ROOT / "traces"
     traces_root.mkdir(parents=True, exist_ok=True)
@@ -146,6 +147,7 @@ def main() -> None:
         "thinking": args.thinking,
         "harness": args.harness,
         "outer_seconds": float(args.outer_seconds),
+        "inner_seconds": float(args.inner_seconds),
         "eval_openings": int(args.eval_openings),
         "max_rounds": int(args.max_rounds),
         "models_planned": list(args.models),
@@ -157,7 +159,7 @@ def main() -> None:
     for idx, model in enumerate(args.models, start=1):
         print(
             f"\n[{idx}/{len(args.models)}] Starting {model} "
-            f"(thinking={args.thinking}, outer={args.outer_seconds:.0f}s)...",
+            f"(thinking={args.thinking}, outer={args.outer_seconds:.0f}s, inner={args.inner_seconds:.0f}s)...",
             flush=True,
         )
         session = f"{stamp}_{idx:02d}_{_safe_tag(model)}"
@@ -176,6 +178,8 @@ def main() -> None:
             args.thinking,
             "--outer-seconds",
             str(args.outer_seconds),
+            "--inner-seconds",
+            str(args.inner_seconds),
             "--eval-openings",
             str(args.eval_openings),
             "--max-rounds",
