@@ -4,14 +4,28 @@ from __future__ import annotations
 import copy
 import html
 import json
+import os
+from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import threading
-from pathlib import Path
 
-VALID_HARNESSES = ("pi", "freehand", "codex", "claude")
-DEFAULT_HARNESS = "pi"
+VALID_HARNESSES = ("freehand", "pi", "codex", "claude")
+DEFAULT_HARNESS = "freehand"
+
+_FREEHAND_READONLY_REL = (
+    "engine",
+    "eval.py",
+    "instructions.md",
+    "scripts",
+    ".pi",
+    "Makefile",
+    "pyproject.toml",
+    "README.md",
+    "uv.lock",
+)
 
 
 def empty_usage() -> dict:
@@ -40,15 +54,36 @@ def _validate(harness):
         raise ValueError(f"Unknown harness: {harness}")
 
 
+def _resolve_freehand_cmd() -> list[str]:
+    override = os.environ.get("PI_FREEHAND_BIN")
+    if override:
+        resolved = shutil.which(override) or (override if Path(override).is_file() else None)
+        assert resolved, f"PI_FREEHAND_BIN={override!r} not executable or not found"
+        return [resolved]
+    for name in ("fh", "pi-freehand"):
+        found = shutil.which(name)
+        if found:
+            return [found]
+    bun = shutil.which("bun")
+    cli_ts = Path(os.environ.get("PI_FREEHAND_DIR", str(Path.home() / "projects" / "pi-freehand"))) / "src" / "cli.ts"
+    assert bun and cli_ts.is_file(), (
+        "pi-freehand (`fh`) not found on PATH and fallback ~/projects/pi-freehand/src/cli.ts + bun missing"
+    )
+    return [bun, "run", str(cli_ts)]
+
+
 def check_harness_binary(harness: str) -> str:
     _validate(harness)
+    if harness == "freehand":
+        return _resolve_freehand_cmd()[0]
     path = shutil.which(harness)
     assert path, f"{harness} executable missing from PATH"
     return path
 
 
 def build_round_command(harness, *, model, thinking, worktree, instructions_path, prompt,
-                        round_idx, session_uuid, session_ref, pi_sessions_dir, guard_path) -> tuple[list[str], bytes | None]:
+                        round_idx, session_uuid, session_ref, pi_sessions_dir, guard_path,
+                        timeout_s: float | None = None) -> tuple[list[str], bytes | None]:
     _validate(harness)
     if harness == "pi":
         cmd = ["pi", "-p", "--mode", "json", "--session-dir", str(pi_sessions_dir),
@@ -65,25 +100,67 @@ def build_round_command(harness, *, model, thinking, worktree, instructions_path
                  "--permission-mode", "bypassPermissions", "--model", model, "--effort", thinking,
                  "--append-system-prompt-file", str(instructions_path),
                  "--session-id" if first else "--resume", session_uuid, prompt], None)
+    if harness == "freehand":
+        wt_resolved = Path(worktree).resolve()
+        cmd = [
+            *_resolve_freehand_cmd(),
+            "-p",
+            "-",
+            "--mode",
+            "json",
+            "--json-no-deltas",
+            "--session-dir",
+            str(pi_sessions_dir),
+            "--session-id",
+            session_uuid,
+            "--no-skills",
+            "--no-context-files",
+            "--no-snapshots",
+            "--bash-timeout",
+            "960",
+            "--cache-retention",
+            "short",
+            "--model",
+            model,
+            "--thinking",
+            thinking,
+            "--append-system-prompt",
+            str(instructions_path),
+            "--cwd",
+            str(wt_resolved),
+        ]
+        if timeout_s is not None:
+            cmd.extend(["--timeout", str(max(5, int(timeout_s)))])
+        if guard_path is not None and sys.platform == "darwin":
+            cmd.extend(["-b", "seatbelt"])
+            for rel in _FREEHAND_READONLY_REL:
+                target = wt_resolved / rel
+                if target.exists():
+                    cmd.extend(["--readonly-path", str(target)])
+            uv_cache = Path(os.environ.get("UV_CACHE_DIR") or (Path.home() / ".cache" / "uv"))
+            for wp in ("/tmp", "/private/var/folders", str(uv_cache)):
+                cmd.extend(["--writable-path", wp])
+            optmem_dir = Path.home() / ".optmem"
+            if optmem_dir.exists():
+                cmd.extend(["--deny-read-path", str(optmem_dir)])
+        else:
+            cmd.extend(["-b", "local"])
+        return cmd, prompt.encode("utf-8")
+
     body = prompt
     if first:
         body = Path(instructions_path).read_text(encoding="utf-8") + "\n\n" + prompt
-    if harness == "codex":
-        cmd = ["codex", "exec"]
-        if not first:
-            cmd.append("resume")
-        cmd.extend(["--json", "--ignore-user-config"])
-        if first:
-            cmd.extend(["--sandbox", "workspace-write"])
-            body = "You are a subagent. Don't run memo.\n\n" + body
-        cmd.extend(["-c", 'approval_policy="never"', "-c", f'model_reasoning_effort="{thinking}"',
-                    "-m", model])
-        cmd.extend(["-C", str(Path(worktree).resolve())] if first else [session_ref or "--last"])
-        cmd.append("-")
-    else:
-        cmd = ["freehand", "-p", "-", "--json", "--model", model, "--effort", thinking]
-        if not first:
-            cmd.extend(["--resume", session_ref] if session_ref else ["--continue"])
+    cmd = ["codex", "exec"]
+    if not first:
+        cmd.append("resume")
+    cmd.extend(["--json", "--ignore-user-config"])
+    if first:
+        cmd.extend(["--sandbox", "workspace-write"])
+        body = "You are a subagent. Don't run memo.\n\n" + body
+    cmd.extend(["-c", 'approval_policy="never"', "-c", f'model_reasoning_effort="{thinking}"',
+                "-m", model])
+    cmd.extend(["-C", str(Path(worktree).resolve())] if first else [session_ref or "--last"])
+    cmd.append("-")
     return cmd, body.encode("utf-8")
 
 
@@ -111,11 +188,12 @@ class _Trace:
     def __init__(self, harness):
         _validate(harness)
         self.data = dict(harness=harness, rounds=0, assistant_turns=0, tool_calls={},
-                         total_tool_calls=0, guard_blocks=0, usage=empty_usage(), errors=[],
-                         current_activity=None, last_event_epoch=None, session_ref=None,
-                         usage_timeline=[])
+                         total_tool_calls=0, guard_blocks=0, context_edits=0, context_reverts=0,
+                         usage=empty_usage(), errors=[], current_activity=None,
+                         last_event_epoch=None, session_ref=None, usage_timeline=[])
         self.consume = getattr(self, "_" + harness)
         self.freehand_counts = {}
+        self.freehand_assistant_usage = False
         self.claude_assistant_usage = False
         self.files = {}
 
@@ -139,6 +217,8 @@ class _Trace:
         stamp = msg.get("timestamp") if isinstance(msg, dict) else None
         if stamp is None:
             stamp = ev.get("timestamp")
+        if stamp is None:
+            stamp = ev.get("ts")
         try:
             epoch = float(stamp)
             if epoch > 1e11:
@@ -225,31 +305,68 @@ class _Trace:
 
     def _freehand(self, ev, kind):
         if kind == "session":
-            self.data["session_ref"] = ev.get("id")
+            self.data["session_ref"] = ev.get("dir") or ev.get("id")
+        elif kind == "assistant_end":
+            self.data["assistant_turns"] += 1
+            self.data["current_activity"] = "assistant"
+            if ev.get("errorMessage"):
+                self.data["errors"].append(str(ev["errorMessage"]))
+            raw = ev.get("usage")
+            if isinstance(raw, dict):
+                counts = {
+                    k: int(raw.get(k) or 0)
+                    for k in ("input", "output", "cacheRead", "cacheWrite", "reasoning")
+                }
+                counts["totalTokens"] = int(raw.get("totalTokens") or (counts["input"] + counts["output"]))
+                counts["cost_total"] = float((raw.get("cost") or {}).get("total") or 0.0)
+                self.record(counts)
+                self.freehand_assistant_usage = True
         elif kind == "model_call":
             self.data["assistant_turns"] += 1
-        elif kind in ("tool_start", "tool_end"):
-            name = ev.get("name") or "unknown"
-            self.data["current_activity"] = f"{kind}: {name}"
-            if kind == "tool_start":
-                self.tool(name)
+        elif kind == "tool_start":
+            name = ev.get("name") or "bash"
+            self.tool(name)
+            detail = str(ev.get("command") or (ev.get("args") or {}).get("command") or "").strip().splitlines()
+            preview = detail[0][:80] if detail else ""
+            self.data["current_activity"] = f"{name}: {preview}" if preview else name
+        elif kind == "tool_end":
+            self.data["current_activity"] = "thinking"
+        elif kind == "context_edit":
+            self.data["context_edits"] += 1
+        elif kind == "context_revert":
+            self.data["context_reverts"] += 1
+        elif kind == "error":
+            self.data["errors"].append(_error_text(ev.get("message") or ev))
         elif kind == "result":
-            raw = ev.get("usage") or {}
-            counts = _tokens(raw, "cached_tokens", "cache_write_tokens")
-            counts["cost_total"] = raw.get("cost_usd", 0.0)
-            previous = self.freehand_counts.setdefault(self.data["session_ref"], {})
-            deltas = {}
-            for key, amount in counts.items():
-                old = previous.get(key, 0)
-                previous[key] = max(amount, old)
-                deltas[key] = previous[key] - old
-            self.record(deltas)
+            self.data["session_ref"] = ev.get("sessionDir") or ev.get("sessionId") or self.data["session_ref"]
+            self.data["current_activity"] = "idle"
+            if not self.freehand_assistant_usage:
+                if isinstance(ev.get("usage"), dict):
+                    raw = ev["usage"]
+                    counts = _tokens(raw, "cached_tokens", "cache_write_tokens")
+                    counts["cost_total"] = float(raw.get("cost_usd") or 0.0)
+                else:
+                    toks = ev.get("tokens") if isinstance(ev.get("tokens"), dict) else {}
+                    counts = {
+                        k: int(toks.get(k) or 0)
+                        for k in ("input", "output", "cacheRead", "cacheWrite", "reasoning")
+                    }
+                    counts["totalTokens"] = counts["input"] + counts["output"]
+                    counts["cost_total"] = float(ev.get("costUsd") or 0.0)
+                previous = self.freehand_counts.setdefault(self.data["session_ref"], {})
+                deltas = {}
+                for key, amount in counts.items():
+                    old = previous.get(key, 0)
+                    previous[key] = max(amount, old)
+                    deltas[key] = previous[key] - old
+                self.record(deltas)
 
     def read(self, path, stat):
         new = path not in self.files
         if new:
             self.data["rounds"] += 1
             self.claude_assistant_usage = False
+            self.freehand_assistant_usage = False
         offset = 0 if new else self.files[path][1]
         with path.open("rb") as stream:
             stream.seek(offset)
@@ -326,8 +443,14 @@ def export_transcript(harness, *, trace_dir, pi_sessions_dir, event_files, sessi
         matching = [p for p in sessions if session_ref and session_ref in p.stem]
         if matching or sessions:
             cmd = ["pi", "--export", str((matching or sessions)[-1]), str(out_html)]
-    elif harness == "freehand" and session_ref:
-        cmd = ["freehand", "sessions", "export", session_ref, "--html", "-o", str(out_html)]
+    elif harness == "freehand":
+        target = Path(session_ref) if session_ref and Path(session_ref).exists() else None
+        if target is None and pi_sessions_dir:
+            journals = sorted(Path(pi_sessions_dir).rglob("journal.jsonl"), key=lambda p: p.stat().st_mtime)
+            if journals:
+                target = journals[-1]
+        if target is not None:
+            cmd = [*_resolve_freehand_cmd(), "export", str(target), str(out_html)]
     if cmd:
         try:
             subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
