@@ -359,6 +359,7 @@ def run_independent_eval_remote(
     dest_log = log_path or out_path.with_suffix(".log")
     cmd = [
         "python",
+        "-P",
         "-u",
         "/workspace/eval.py",
         "--config",
@@ -377,7 +378,7 @@ def run_independent_eval_remote(
         cmd,
         log_path=dest_log,
         timeout_s=900,
-        env={"PYTHONPATH": f"{remote_dir}:/workspace", "CHESS_AR_ALLOW_HOLDOUT": "1"},
+        env={"PYTHONPATH": f"{remote_dir}:/workspace", "PYTHONSAFEPATH": "1", "CHESS_AR_ALLOW_HOLDOUT": "1"},
         workdir="/workspace",
     )
     if rc != 0:
@@ -720,7 +721,7 @@ def _cmd_eval(rest_args: list[str], gpu: str, cpu: float) -> int:
             if run_dir_rel and (worktree / run_dir_rel / "model.py").is_file()
             else "/workspace"
         )
-        remote_cmd = ["timeout", "-k", "10", str(timeout_s), "python", "-u", "/workspace/eval.py", *forwarded]
+        remote_cmd = ["timeout", "-k", "10", str(timeout_s), "python", "-P", "-u", "/workspace/eval.py", *forwarded]
         rc, wall_s = _exec_streaming(
             sb,
             remote_cmd,
@@ -728,6 +729,7 @@ def _cmd_eval(rest_args: list[str], gpu: str, cpu: float) -> int:
             timeout_s=timeout_s + 30,
             env={
                 "PYTHONPATH": py_path,
+                "PYTHONSAFEPATH": "1",
                 "CHESS_AR_AGENT_SESSION": "1",
                 "CHESS_AR_ALLOW_HOLDOUT": "0",
             },
