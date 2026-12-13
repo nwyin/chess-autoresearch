@@ -1,0 +1,792 @@
+{
+  "experiment": "modal-30m3m-l4-k3-astra63-v1",
+  "model": "openai-codex/gpt-6.3-astra",
+  "thinking": "high",
+  "backend": "modal",
+  "modal_gpu": "L4",
+  "modal_cpu": 8,
+  "outer_seconds": 1800,
+  "inner_seconds": 180,
+  "eval_openings": 50,
+  "replicates": 3,
+  "sessions_count": 9,
+  "audit_passed_count": 9,
+  "sweeps": [
+    "sweep_20261212_135908_541824_modal_30m3m_astra63_k2.json",
+    "sweep_20261213_025045_222562_modal_30m3m_astra63_r3.json"
+  ],
+  "huggingface": {
+    "private_traces": {
+      "repo": "t14n/chess-autoresearch-traces",
+      "url": "https://huggingface.co/datasets/t14n/chess-autoresearch-traces",
+      "commit_sha": "b3348c0d133bf7be0a7700abd016e1db10d26bc1",
+      "total_sessions": 50,
+      "total_runs": 753
+    },
+    "public_30m3m": {
+      "repo": "t14n/chess-autoresearch-30m3m",
+      "url": "https://huggingface.co/datasets/t14n/chess-autoresearch-30m3m",
+      "commit_sha": "b22122f056df40e9453455a671a63da61aec643d",
+      "total_sessions": 45,
+      "total_runs": 560
+    }
+  },
+  "sessions": [
+    {
+      "session_name": "20261212_135909_20261212_135908_541824_01_freehand_openai-codex_gpt-6_3-astra",
+      "replicate": "r1",
+      "wave": 1,
+      "harness": "freehand",
+      "model": "openai-codex/gpt-6.3-astra",
+      "thinking": "high",
+      "outer_seconds_cap": 1800.0,
+      "inner_seconds_cap": 180.0,
+      "base_sha": "1e1db3ad9a7b391db5ebefd974103ff4c530bf20",
+      "verified_elo": 1600.7,
+      "elo_ci95": [
+        1558.1,
+        1643.3
+      ],
+      "param_count": 37409,
+      "best_run_id": "depth",
+      "runs_count": 21,
+      "wall_seconds": 1765.21,
+      "audit_passed": true,
+      "stop_reason": "outer_budget_exhausted",
+      "usage": {
+        "input": 145064,
+        "output": 41001,
+        "cacheRead": 11769216,
+        "cacheWrite": 0,
+        "reasoning": 11556,
+        "totalTokens": 11955281,
+        "cost_total": 7.50824
+      },
+      "cache_summary": {
+        "llm_calls": 122,
+        "cache_hit_pct": 98.78,
+        "peak_ctx_tokens": 158621,
+        "cache_busts": 1,
+        "ttl_misses": 0
+      }
+    },
+    {
+      "session_name": "20261212_135909_20261212_135908_541824_02_codex_openai-codex_gpt-6_3-astra",
+      "replicate": "r1",
+      "wave": 1,
+      "harness": "codex",
+      "model": "openai-codex/gpt-6.3-astra",
+      "thinking": "high",
+      "outer_seconds_cap": 1800.0,
+      "inner_seconds_cap": 180.0,
+      "base_sha": "1e1db3ad9a7b391db5ebefd974103ff4c530bf20",
+      "verified_elo": 1535.8,
+      "elo_ci95": [
+        1492.5,
+        1579.1
+      ],
+      "param_count": 9473,
+      "best_run_id": "pressure",
+      "runs_count": 18,
+      "wall_seconds": 1781.85,
+      "audit_passed": true,
+      "stop_reason": "outer_budget_exhausted",
+      "usage": {
+        "input": 127815,
+        "output": 41477,
+        "cacheRead": 15878528,
+        "cacheWrite": 0,
+        "reasoning": 12125,
+        "totalTokens": 16047820,
+        "cost_total": 0.0
+      },
+      "cache_summary": {
+        "llm_calls": 154,
+        "cache_hit_pct": 99.2,
+        "peak_ctx_tokens": 156788,
+        "cache_busts": 1,
+        "ttl_misses": 0
+      }
+    },
+    {
+      "session_name": "20261212_135909_20261212_135908_541824_03_pi_openai-codex_gpt-6_3-astra",
+      "replicate": "r1",
+      "wave": 1,
+      "harness": "pi",
+      "model": "openai-codex/gpt-6.3-astra",
+      "thinking": "high",
+      "outer_seconds_cap": 1800.0,
+      "inner_seconds_cap": 180.0,
+      "base_sha": "1e1db3ad9a7b391db5ebefd974103ff4c530bf20",
+      "verified_elo": 1570.6,
+      "elo_ci95": [
+        1527.7,
+        1613.5
+      ],
+      "param_count": 41537,
+      "best_run_id": "regret",
+      "runs_count": 11,
+      "wall_seconds": 1778.79,
+      "audit_passed": true,
+      "stop_reason": "outer_budget_exhausted",
+      "usage": {
+        "input": 102575,
+        "output": 38117,
+        "cacheRead": 10942208,
+        "cacheWrite": 0,
+        "reasoning": 8753,
+        "totalTokens": 11082900,
+        "cost_total": 6.722164
+      },
+      "cache_summary": {
+        "llm_calls": 145,
+        "cache_hit_pct": 99.07,
+        "peak_ctx_tokens": 118116,
+        "cache_busts": 0,
+        "ttl_misses": 0
+      }
+    },
+    {
+      "session_name": "20261212_142927_20261212_135908_541824_04_freehand_openai-codex_gpt-6_3-astra",
+      "replicate": "r2",
+      "wave": 2,
+      "harness": "freehand",
+      "model": "openai-codex/gpt-6.3-astra",
+      "thinking": "high",
+      "outer_seconds_cap": 1800.0,
+      "inner_seconds_cap": 180.0,
+      "base_sha": "1e1db3ad9a7b391db5ebefd974103ff4c530bf20",
+      "verified_elo": 1525.9,
+      "elo_ci95": [
+        1482.5,
+        1569.4
+      ],
+      "param_count": 37249,
+      "best_run_id": "surge",
+      "runs_count": 14,
+      "wall_seconds": 1772.6,
+      "audit_passed": true,
+      "stop_reason": "outer_budget_exhausted",
+      "usage": {
+        "input": 121593,
+        "output": 38033,
+        "cacheRead": 12158208,
+        "cacheWrite": 0,
+        "reasoning": 10669,
+        "totalTokens": 12317834,
+        "cost_total": 7.357347
+      },
+      "cache_summary": {
+        "llm_calls": 138,
+        "cache_hit_pct": 99.01,
+        "peak_ctx_tokens": 139011,
+        "cache_busts": 0,
+        "ttl_misses": 0
+      }
+    },
+    {
+      "session_name": "20261212_142927_20261212_135908_541824_05_codex_openai-codex_gpt-6_3-astra",
+      "replicate": "r2",
+      "wave": 2,
+      "harness": "codex",
+      "model": "openai-codex/gpt-6.3-astra",
+      "thinking": "high",
+      "outer_seconds_cap": 1800.0,
+      "inner_seconds_cap": 180.0,
+      "base_sha": "1e1db3ad9a7b391db5ebefd974103ff4c530bf20",
+      "verified_elo": 1581.6,
+      "elo_ci95": [
+        1538.8,
+        1624.3
+      ],
+      "param_count": 13568,
+      "best_run_id": "evolve",
+      "runs_count": 20,
+      "wall_seconds": 1777.78,
+      "audit_passed": true,
+      "stop_reason": "outer_budget_exhausted",
+      "usage": {
+        "input": 110783,
+        "output": 32880,
+        "cacheRead": 12895616,
+        "cacheWrite": 0,
+        "reasoning": 9437,
+        "totalTokens": 13039279,
+        "cost_total": 0.0
+      },
+      "cache_summary": {
+        "llm_calls": 147,
+        "cache_hit_pct": 99.15,
+        "peak_ctx_tokens": 142463,
+        "cache_busts": 0,
+        "ttl_misses": 0
+      }
+    },
+    {
+      "session_name": "20261212_142927_20261212_135908_541824_06_pi_openai-codex_gpt-6_3-astra",
+      "replicate": "r2",
+      "wave": 2,
+      "harness": "pi",
+      "model": "openai-codex/gpt-6.3-astra",
+      "thinking": "high",
+      "outer_seconds_cap": 1800.0,
+      "inner_seconds_cap": 180.0,
+      "base_sha": "1e1db3ad9a7b391db5ebefd974103ff4c530bf20",
+      "verified_elo": 1578.8,
+      "elo_ci95": [
+        1536.0,
+        1621.6
+      ],
+      "param_count": 28960,
+      "best_run_id": "risk",
+      "runs_count": 14,
+      "wall_seconds": 1779.17,
+      "audit_passed": true,
+      "stop_reason": "outer_budget_exhausted",
+      "usage": {
+        "input": 101289,
+        "output": 34146,
+        "cacheRead": 10677120,
+        "cacheWrite": 0,
+        "reasoning": 8516,
+        "totalTokens": 10812555,
+        "cost_total": 6.446991
+      },
+      "cache_summary": {
+        "llm_calls": 160,
+        "cache_hit_pct": 99.06,
+        "peak_ctx_tokens": 106787,
+        "cache_busts": 0,
+        "ttl_misses": 0
+      }
+    },
+    {
+      "session_name": "20261213_025046_20261213_025045_222562_01_freehand_openai-codex_gpt-6_3-astra",
+      "replicate": "r3",
+      "wave": 3,
+      "harness": "freehand",
+      "model": "openai-codex/gpt-6.3-astra",
+      "thinking": "high",
+      "outer_seconds_cap": 1800.0,
+      "inner_seconds_cap": 180.0,
+      "base_sha": "1e1db3ad9a7b391db5ebefd974103ff4c530bf20",
+      "verified_elo": 1481.4,
+      "elo_ci95": [
+        1437.2,
+        1525.5
+      ],
+      "param_count": 41345,
+      "best_run_id": "deeper",
+      "runs_count": 14,
+      "wall_seconds": 1768.87,
+      "audit_passed": true,
+      "stop_reason": "outer_budget_exhausted",
+      "usage": {
+        "input": 119008,
+        "output": 38842,
+        "cacheRead": 11613696,
+        "cacheWrite": 0,
+        "reasoning": 11006,
+        "totalTokens": 11771546,
+        "cost_total": 7.151219
+      },
+      "cache_summary": {
+        "llm_calls": 137,
+        "cache_hit_pct": 98.99,
+        "peak_ctx_tokens": 136194,
+        "cache_busts": 0,
+        "ttl_misses": 0
+      }
+    },
+    {
+      "session_name": "20261213_025046_20261213_025045_222562_02_codex_openai-codex_gpt-6_3-astra",
+      "replicate": "r3",
+      "wave": 3,
+      "harness": "codex",
+      "model": "openai-codex/gpt-6.3-astra",
+      "thinking": "high",
+      "outer_seconds_cap": 1800.0,
+      "inner_seconds_cap": 180.0,
+      "base_sha": "1e1db3ad9a7b391db5ebefd974103ff4c530bf20",
+      "verified_elo": 1537.2,
+      "elo_ci95": [
+        1493.9,
+        1580.5
+      ],
+      "param_count": 7809,
+      "best_run_id": "guard",
+      "runs_count": 29,
+      "wall_seconds": 1783.19,
+      "audit_passed": true,
+      "stop_reason": "outer_budget_exhausted",
+      "usage": {
+        "input": 145416,
+        "output": 45668,
+        "cacheRead": 25067136,
+        "cacheWrite": 0,
+        "reasoning": 12031,
+        "totalTokens": 25258220,
+        "cost_total": 0.0
+      },
+      "cache_summary": {
+        "llm_calls": 218,
+        "cache_hit_pct": 99.42,
+        "peak_ctx_tokens": 184189,
+        "cache_busts": 0,
+        "ttl_misses": 0
+      }
+    },
+    {
+      "session_name": "20261213_025046_20261213_025045_222562_03_pi_openai-codex_gpt-6_3-astra",
+      "replicate": "r3",
+      "wave": 3,
+      "harness": "pi",
+      "model": "openai-codex/gpt-6.3-astra",
+      "thinking": "high",
+      "outer_seconds_cap": 1800.0,
+      "inner_seconds_cap": 180.0,
+      "base_sha": "1e1db3ad9a7b391db5ebefd974103ff4c530bf20",
+      "verified_elo": 1445.8,
+      "elo_ci95": [
+        1401.0,
+        1490.6
+      ],
+      "param_count": 12043,
+      "best_run_id": "patient",
+      "runs_count": 14,
+      "wall_seconds": 1782.57,
+      "audit_passed": true,
+      "stop_reason": "outer_budget_exhausted",
+      "usage": {
+        "input": 117544,
+        "output": 38562,
+        "cacheRead": 15557632,
+        "cacheWrite": 0,
+        "reasoning": 10625,
+        "totalTokens": 15713738,
+        "cost_total": 8.705884
+      },
+      "cache_summary": {
+        "llm_calls": 194,
+        "cache_hit_pct": 99.25,
+        "peak_ctx_tokens": 126073,
+        "cache_busts": 0,
+        "ttl_misses": 0
+      }
+    }
+  ],
+  "pooled_k3_stats": {
+    "freehand": {
+      "totalTokens": {
+        "n": 3,
+        "mean": 12014887.0,
+        "sd": 277978.9581,
+        "se": 160491.2263,
+        "ci95_half_width": 690538.013,
+        "ci95": [
+          11324348.987,
+          12705425.013
+        ],
+        "ci95_half_width_k2": 2303336.3229,
+        "ci95_hw_ratio_k3_vs_k2": 0.2998
+      },
+      "input": {
+        "n": 3,
+        "mean": 128555.0,
+        "sd": 14355.517,
+        "se": 8288.1616,
+        "ci95_half_width": 35661.081,
+        "ci95": [
+          92893.919,
+          164216.081
+        ]
+      },
+      "output": {
+        "n": 3,
+        "mean": 39292.0,
+        "sd": 1534.3178,
+        "se": 885.8388,
+        "ci95_half_width": 3811.4566,
+        "ci95": [
+          35480.5434,
+          43103.4566
+        ]
+      },
+      "cacheRead": {
+        "n": 3,
+        "mean": 11847040.0,
+        "sd": 280474.1713,
+        "se": 161931.8383,
+        "ci95_half_width": 696736.4661,
+        "ci95": [
+          11150303.5339,
+          12543776.4661
+        ]
+      },
+      "reasoning": {
+        "n": 3,
+        "mean": 11077.0,
+        "sd": 447.7421,
+        "se": 258.504,
+        "ci95_half_width": 1112.2531,
+        "ci95": [
+          9964.7469,
+          12189.2531
+        ]
+      },
+      "llm_calls": {
+        "n": 3,
+        "mean": 132.3333,
+        "sd": 8.9629,
+        "se": 5.1747,
+        "ci95_half_width": 22.265,
+        "ci95": [
+          110.0683,
+          154.5984
+        ]
+      },
+      "cache_hit_pct": {
+        "n": 3,
+        "mean": 98.9267,
+        "sd": 0.1274,
+        "se": 0.0736,
+        "ci95_half_width": 0.3165,
+        "ci95": [
+          98.6102,
+          99.2432
+        ]
+      },
+      "peak_ctx_tokens": {
+        "n": 3,
+        "mean": 144608.6667,
+        "sd": 12216.5047,
+        "se": 7053.2023,
+        "ci95_half_width": 30347.48,
+        "ci95": [
+          114261.1867,
+          174956.1466
+        ]
+      },
+      "cost_total": {
+        "n": 3,
+        "mean": 7.3389,
+        "sd": 0.1792,
+        "se": 0.1035,
+        "ci95_half_width": 0.4452,
+        "ci95": [
+          6.8937,
+          7.7841
+        ]
+      },
+      "runs_count": {
+        "n": 3,
+        "mean": 16.3333,
+        "sd": 4.0415,
+        "se": 2.3333,
+        "ci95_half_width": 10.0395,
+        "ci95": [
+          6.2938,
+          26.3729
+        ]
+      },
+      "verified_elo": {
+        "n": 3,
+        "mean": 1536.0,
+        "sd": 60.2879,
+        "se": 34.8072,
+        "ci95_half_width": 149.7634,
+        "ci95": [
+          1386.2366,
+          1685.7634
+        ]
+      }
+    },
+    "pi": {
+      "totalTokens": {
+        "n": 3,
+        "mean": 12536397.6667,
+        "sd": 2754975.5535,
+        "se": 1590585.8774,
+        "ci95_half_width": 6843738.6675,
+        "ci95": [
+          5692658.9991,
+          19380136.3342
+        ],
+        "ci95_half_width_k2": 1717529.4597,
+        "ci95_hw_ratio_k3_vs_k2": 3.9846
+      },
+      "input": {
+        "n": 3,
+        "mean": 107136.0,
+        "sd": 9036.498,
+        "se": 5217.2246,
+        "ci95_half_width": 22447.9056,
+        "ci95": [
+          84688.0944,
+          129583.9056
+        ]
+      },
+      "output": {
+        "n": 3,
+        "mean": 36941.6667,
+        "sd": 2431.3207,
+        "se": 1403.7237,
+        "ci95_half_width": 6039.7354,
+        "ci95": [
+          30901.9312,
+          42981.4021
+        ]
+      },
+      "cacheRead": {
+        "n": 3,
+        "mean": 12392320.0,
+        "sd": 2744443.1047,
+        "se": 1584504.9653,
+        "ci95_half_width": 6817574.6144,
+        "ci95": [
+          5574745.3856,
+          19209894.6144
+        ]
+      },
+      "reasoning": {
+        "n": 3,
+        "mean": 9298.0,
+        "sd": 1155.309,
+        "se": 667.018,
+        "ci95_half_width": 2869.9468,
+        "ci95": [
+          6428.0532,
+          12167.9468
+        ]
+      },
+      "llm_calls": {
+        "n": 3,
+        "mean": 166.3333,
+        "sd": 25.1064,
+        "se": 14.4952,
+        "ci95_half_width": 62.3679,
+        "ci95": [
+          103.9655,
+          228.7012
+        ]
+      },
+      "cache_hit_pct": {
+        "n": 3,
+        "mean": 99.1267,
+        "sd": 0.1069,
+        "se": 0.0617,
+        "ci95_half_width": 0.2656,
+        "ci95": [
+          98.861,
+          99.3923
+        ]
+      },
+      "peak_ctx_tokens": {
+        "n": 3,
+        "mean": 116992.0,
+        "sd": 9692.006,
+        "se": 5595.6823,
+        "ci95_half_width": 24076.2777,
+        "ci95": [
+          92915.7223,
+          141068.2777
+        ]
+      },
+      "cost_total": {
+        "n": 3,
+        "mean": 7.2917,
+        "sd": 1.2324,
+        "se": 0.7116,
+        "ci95_half_width": 3.0616,
+        "ci95": [
+          4.2301,
+          10.3532
+        ]
+      },
+      "runs_count": {
+        "n": 3,
+        "mean": 13.0,
+        "sd": 1.7321,
+        "se": 1.0,
+        "ci95_half_width": 4.3027,
+        "ci95": [
+          8.6973,
+          17.3027
+        ]
+      },
+      "verified_elo": {
+        "n": 3,
+        "mean": 1531.7333,
+        "sd": 74.5333,
+        "se": 43.0318,
+        "ci95_half_width": 185.151,
+        "ci95": [
+          1346.5823,
+          1716.8843
+        ]
+      }
+    },
+    "codex": {
+      "totalTokens": {
+        "n": 3,
+        "mean": 18115106.3333,
+        "sd": 6366387.0742,
+        "se": 3675635.291,
+        "ci95_half_width": 15814982.2192,
+        "ci95": [
+          2300124.1142,
+          33930088.5525
+        ],
+        "ci95_half_width_k2": 19113568.952,
+        "ci95_hw_ratio_k3_vs_k2": 0.8274
+      },
+      "input": {
+        "n": 3,
+        "mean": 128004.6667,
+        "sd": 17317.279,
+        "se": 9998.1357,
+        "ci95_half_width": 43018.5059,
+        "ci95": [
+          84986.1608,
+          171023.1725
+        ]
+      },
+      "output": {
+        "n": 3,
+        "mean": 40008.3333,
+        "sd": 6519.277,
+        "se": 3763.9063,
+        "ci95_half_width": 16194.7818,
+        "ci95": [
+          23813.5515,
+          56203.1151
+        ]
+      },
+      "cacheRead": {
+        "n": 3,
+        "mean": 17947093.3333,
+        "sd": 6343949.6121,
+        "se": 3662681.0163,
+        "ci95_half_width": 15759244.4735,
+        "ci95": [
+          2187848.8598,
+          33706337.8069
+        ]
+      },
+      "reasoning": {
+        "n": 3,
+        "mean": 11197.6667,
+        "sd": 1525.5063,
+        "se": 880.7514,
+        "ci95_half_width": 3789.5676,
+        "ci95": [
+          7408.099,
+          14987.2343
+        ]
+      },
+      "llm_calls": {
+        "n": 3,
+        "mean": 173.0,
+        "sd": 39.128,
+        "se": 22.5906,
+        "ci95_half_width": 97.1993,
+        "ci95": [
+          75.8007,
+          270.1993
+        ]
+      },
+      "cache_hit_pct": {
+        "n": 3,
+        "mean": 99.2567,
+        "sd": 0.1436,
+        "se": 0.0829,
+        "ci95_half_width": 0.3568,
+        "ci95": [
+          98.8998,
+          99.6135
+        ]
+      },
+      "peak_ctx_tokens": {
+        "n": 3,
+        "mean": 161146.6667,
+        "sd": 21201.7275,
+        "se": 12240.8231,
+        "ci95_half_width": 52668.0109,
+        "ci95": [
+          108478.6557,
+          213814.6776
+        ]
+      },
+      "cost_total": {
+        "n": 3,
+        "mean": 0.0,
+        "sd": 0.0,
+        "se": 0.0,
+        "ci95_half_width": 0.0,
+        "ci95": [
+          0.0,
+          0.0
+        ]
+      },
+      "runs_count": {
+        "n": 3,
+        "mean": 22.3333,
+        "sd": 5.8595,
+        "se": 3.383,
+        "ci95_half_width": 14.5557,
+        "ci95": [
+          7.7776,
+          36.8891
+        ]
+      },
+      "verified_elo": {
+        "n": 3,
+        "mean": 1551.5333,
+        "sd": 26.0479,
+        "se": 15.0388,
+        "ci95_half_width": 64.7066,
+        "ci95": [
+          1486.8268,
+          1616.2399
+        ]
+      }
+    }
+  },
+  "pairwise_mean_ratios": {
+    "totalTokens": {
+      "freehand_vs_pi": 0.9584,
+      "freehand_vs_codex": 0.6633,
+      "pi_vs_codex": 0.692
+    },
+    "input": {
+      "freehand_vs_pi": 1.1999,
+      "freehand_vs_codex": 1.0043,
+      "pi_vs_codex": 0.837
+    },
+    "output": {
+      "freehand_vs_pi": 1.0636,
+      "freehand_vs_codex": 0.9821,
+      "pi_vs_codex": 0.9233
+    },
+    "cacheRead": {
+      "freehand_vs_pi": 0.956,
+      "freehand_vs_codex": 0.6601,
+      "pi_vs_codex": 0.6905
+    },
+    "reasoning": {
+      "freehand_vs_pi": 1.1913,
+      "freehand_vs_codex": 0.9892,
+      "pi_vs_codex": 0.8304
+    },
+    "llm_calls": {
+      "freehand_vs_pi": 0.7956,
+      "freehand_vs_codex": 0.7649,
+      "pi_vs_codex": 0.9615
+    }
+  },
+  "gpt62_astra_k2_baseline_elo_means": {
+    "freehand": 1430.2,
+    "codex": 1439.4,
+    "pi": 1512.4
+  }
+}
