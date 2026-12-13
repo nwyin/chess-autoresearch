@@ -1,0 +1,1242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>30/3 Transcript &amp; Run Browser (n=45)</title>
+<style>
+  :root {
+    --bg: #faf9f6;
+    --surface: #ffffff;
+    --surface-2: #f4f1ea;
+    --ink: #1c1b18;
+    --muted: #6e6a62;
+    --line: #e4dfd3;
+    --accent: #1d4ed8;
+    --accent-soft: #eff6ff;
+    --ok: #15803d;
+    --warn: #b45309;
+    --err: #b91c1c;
+    --err-bg: #fef2f2;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--ink); font-family: var(--sans); font-size: 13px; line-height: 1.45; }
+  button, select, input { font: inherit; color: inherit; }
+  .app { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+
+  /* Top header */
+  .topbar { display: flex; align-items: center; gap: 14px; padding: 8px 14px; background: var(--surface); border-bottom: 1px solid var(--line); flex-shrink: 0; }
+  .brand { font-weight: 700; font-size: 14px; letter-spacing: -0.01em; display: flex; align-items: center; gap: 8px; }
+  .brand small { font-weight: 500; color: var(--muted); font-size: 12px; }
+  .mode-tabs { display: flex; gap: 4px; background: var(--surface-2); padding: 3px; border-radius: 7px; border: 1px solid var(--line); }
+  .mode-tab { border: 0; background: transparent; padding: 4px 11px; border-radius: 5px; cursor: pointer; font-weight: 500; color: var(--muted); }
+  .mode-tab.active { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  .topbar-right { margin-left: auto; display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; }
+  .kbd { font-family: var(--mono); font-size: 11px; padding: 1px 5px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); }
+
+  /* Main layout */
+  .main { flex: 1; min-height: 0; display: flex; }
+  .view-panel { display: none; width: 100%; height: 100%; }
+  .view-panel.active { display: flex; }
+
+  /* Sidebar */
+  .sidebar { width: 290px; flex-shrink: 0; border-right: 1px solid var(--line); background: var(--surface); display: flex; flex-direction: column; min-height: 0; }
+  .sidebar.collapsed { display: none; }
+  .sb-controls { padding: 10px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 7px; }
+  .seg-row { display: flex; gap: 4px; }
+  .seg-btn { flex: 1; padding: 4px 6px; border: 1px solid var(--line); background: var(--bg); border-radius: 5px; cursor: pointer; font-size: 12px; color: var(--muted); }
+  .seg-btn.active { background: var(--ink); color: #fff; border-color: var(--ink); font-weight: 600; }
+  .filter-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  select, input[type="text"], input[type="search"] { border: 1px solid var(--line); background: var(--bg); border-radius: 5px; padding: 5px 8px; outline: none; }
+  select:focus, input:focus { border-color: var(--accent); background: #fff; }
+  .sb-list { flex: 1; overflow-y: auto; padding: 6px; }
+  .sess-item { padding: 8px 9px; border-radius: 6px; border: 1px solid transparent; cursor: pointer; margin-bottom: 4px; }
+  .sess-item:hover { background: var(--surface-2); }
+  .sess-item.active { background: var(--accent-soft); border-color: #bfdbfe; }
+  .sess-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 3px; }
+  .sess-model { font-weight: 600; font-size: 12.5px; }
+  .sess-elo { font-family: var(--mono); font-weight: 700; font-size: 12.5px; }
+  .sess-meta { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); flex-wrap: wrap; }
+
+  /* Harness & family pills */
+  .pill { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; font-family: var(--mono); border: 1px solid transparent; }
+  .h-freehand { background: #ecfdf5; color: #065f46; border-color: #a7f3d0; }
+  .h-pi { background: #eff6ff; color: #1e40af; border-color: #bfdbfe; }
+  .h-codex { background: #fff7ed; color: #9a3412; border-color: #fed7aa; }
+  .h-agy { background: #faf5ff; color: #6b21a8; border-color: #e9d5ff; }
+  .badge-best { background: #dcfce7; color: #166534; border: 1px solid #86efac; padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; }
+  .badge-err { background: var(--err-bg); color: var(--err); border: 1px solid #fecaca; padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; }
+
+  /* Inspector Workspace */
+  .workspace { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; background: var(--bg); }
+  .ws-header { background: var(--surface); border-bottom: 1px solid var(--line); padding: 10px 16px 0 16px; flex-shrink: 0; }
+  .ws-title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .ws-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .ws-title h2 { margin: 0; font-size: 16px; letter-spacing: -0.01em; }
+  .ws-kpis { display: flex; gap: 14px; flex-wrap: wrap; margin: 7px 0 9px 0; font-size: 12px; color: var(--muted); }
+  .ws-kpis b { color: var(--ink); font-family: var(--mono); }
+  .ws-tabs { display: flex; gap: 14px; }
+  .ws-tab { border: 0; background: transparent; padding: 7px 2px; border-bottom: 2px solid transparent; cursor: pointer; font-weight: 500; color: var(--muted); }
+  .ws-tab.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+  .ws-body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 16px; }
+  .ws-body.tx-mode { overflow: hidden; padding: 0; display: flex; flex-direction: column; }
+  .ws-pane { display: none; }
+  .ws-pane.active { display: block; }
+  #pane-transcript.active { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+
+  /* Transcript toolbar, minimap rail & events */
+  .tx-bar { background: var(--surface); padding: 8px 14px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 7px; flex-wrap: wrap; flex-shrink: 0; }
+  .tx-split { flex: 1; min-height: 0; display: flex; }
+  .tx-minimap { width: 280px; flex-shrink: 0; border-right: 1px solid var(--line); background: var(--surface); overflow-y: auto; padding: 6px; }
+  .tx-minimap.hidden { display: none; }
+  .tx-stream { flex: 1; min-width: 0; overflow-y: auto; padding: 12px 16px; }
+  .mm-item { padding: 5px 7px; border-radius: 5px; border-left: 3px solid transparent; cursor: pointer; margin-bottom: 2px; font-size: 11.5px; }
+  .mm-item:hover { background: var(--surface-2); }
+  .mm-item.active { background: var(--accent-soft); border-left-color: var(--accent); }
+  .mm-item.mm-err { border-left-color: var(--err); }
+  .mm-top { display: flex; align-items: center; gap: 5px; margin-bottom: 1px; }
+  .mm-idx { font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
+  .mm-pill { font-family: var(--mono); font-size: 10px; font-weight: 700; padding: 0 4px; border-radius: 3px; }
+  .mm-user { background: #f3e8ff; color: #6b21a8; }
+  .mm-asst { background: #dbeafe; color: #1d4ed8; }
+  .mm-think { background: #f3f4f6; color: #4b5563; }
+  .mm-tool { background: #dcfce7; color: #166534; }
+  .mm-result { background: #ffedd5; color: #9a3412; }
+  .mm-tag { margin-left: auto; font-family: var(--mono); font-size: 9.5px; font-weight: 700; padding: 0 4px; border-radius: 3px; }
+  .mm-tag-train { background: #dcfce7; color: #15803d; }
+  .mm-tag-eval { background: #dbeafe; color: #1d4ed8; }
+  .mm-tag-err { background: var(--err-bg); color: var(--err); }
+  .mm-preview { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-family: var(--mono); font-size: 11px; }
+  .chip { border: 1px solid var(--line); background: var(--surface); padding: 4px 9px; border-radius: 999px; cursor: pointer; font-size: 12px; color: var(--muted); }
+  .chip.active { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .ev-card { background: var(--surface); border: 1px solid var(--line); border-radius: 7px; margin-bottom: 9px; overflow: hidden; }
+  .ev-card.ev-error { border-color: #fca5a5; }
+  .ev-card.ev-highlight { outline: 2px solid var(--accent); }
+  .ev-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 11px; background: var(--surface-2); border-bottom: 1px solid var(--line); font-size: 12px; }
+  .ev-head-left { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .ev-idx { font-family: var(--mono); color: var(--muted); font-size: 11px; }
+  .ev-role { font-weight: 700; text-transform: uppercase; font-size: 11px; letter-spacing: 0.03em; }
+  .role-assistant { color: #1d4ed8; }
+  .role-tool { color: #065f46; }
+  .role-user { color: #6b21a8; }
+  .role-result { color: #9a3412; }
+  .ev-head-right { display: flex; align-items: center; gap: 8px; color: var(--muted); font-family: var(--mono); font-size: 11px; }
+  .ev-body { padding: 9px 11px; }
+  pre.codebox { margin: 0; font-family: var(--mono); font-size: 12px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; overflow-x: auto; }
+  .ev-section-lbl { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin: 6px 0 3px 0; }
+  details.ev-details { margin-top: 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); }
+  details.ev-details summary { cursor: pointer; padding: 5px 9px; font-size: 12px; color: var(--muted); font-weight: 500; user-select: none; }
+  details.ev-details pre.codebox { padding: 8px 10px; border-top: 1px solid var(--line); background: #fff; max-height: 460px; overflow-y: auto; }
+  mark.hl { background: #fef08a; color: var(--ink); padding: 0 2px; border-radius: 2px; }
+
+  /* Runs & Code tabs */
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin-bottom: 12px; }
+  .card h3 { margin: 0 0 8px 0; font-size: 13.5px; }
+  table.tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
+  table.tbl th, table.tbl td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
+  table.tbl th { font-weight: 600; color: var(--muted); background: var(--surface-2); position: sticky; top: 0; z-index: 2; cursor: pointer; }
+  table.tbl tr:hover td { background: var(--bg); }
+  table.tbl tr.selected td { background: var(--accent-soft); }
+  .mono { font-family: var(--mono); }
+  .num { font-family: var(--mono); text-align: right !important; }
+  .bar-mini { display: inline-flex; align-items: center; gap: 4px; width: 100%; }
+  .bar-track { flex: 1; height: 7px; background: var(--surface-2); border-radius: 4px; overflow: hidden; min-width: 45px; }
+  .bar-fill { height: 100%; background: var(--ink); }
+  .file-toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+  .diff-line-add { background: #ecfdf5; color: #065f46; display: block; }
+  .diff-line-del { background: #fef2f2; color: #991b1b; display: block; }
+  .diff-line-hunk { background: #eff6ff; color: #1e40af; display: block; font-weight: 600; }
+
+  /* Search view */
+  .search-wrap { width: 100%; max-width: 1180px; margin: 0 auto; padding: 16px; overflow-y: auto; }
+  .search-form { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .search-form input[type="text"] { flex: 1; min-width: 240px; background: var(--surface); padding: 7px 10px; }
+  .btn { border: 1px solid var(--line); background: var(--surface); padding: 6px 12px; border-radius: 6px; cursor: pointer; font-weight: 500; }
+  .btn-primary { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .search-match { padding: 6px 9px; border-top: 1px solid var(--line); cursor: pointer; display: flex; gap: 10px; align-items: baseline; font-size: 12px; }
+  .search-match:hover { background: var(--accent-soft); }
+  .split-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 980px) {
+    .sidebar { width: 250px; }
+    .split-2 { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <span>Chess Autoresearch 30/3 Browser</span>
+      <small id="hdr-count">Loading…</small>
+    </div>
+    <nav class="mode-tabs" aria-label="Workspace modes">
+      <button class="mode-tab active" data-mode="inspector">Inspector</button>
+      <button class="mode-tab" data-mode="search">Cross-Session Search</button>
+      <button class="mode-tab" data-mode="matrix">45-Run Matrix</button>
+    </nav>
+    <div class="topbar-right">
+      <span><span class="kbd">j</span>/<span class="kbd">k</span> session</span>
+      <span><span class="kbd">1</span>–<span class="kbd">5</span> tab</span>
+      <span><span class="kbd">m</span> minimap</span>
+      <span><span class="kbd">s</span> sidebar</span>
+      <span><span class="kbd">/</span> search</span>
+    </div>
+  </header>
+
+  <div class="main">
+    <!-- MODE 1: INSPECTOR -->
+    <section class="view-panel active" id="mode-inspector">
+      <aside class="sidebar" id="sidebar">
+        <div class="sb-controls">
+          <div class="seg-row" id="fam-filter">
+            <button class="seg-btn active" data-fam="all">All (45)</button>
+            <button class="seg-btn" data-fam="gpt6">GPT-6 (33)</button>
+            <button class="seg-btn" data-fam="gem4">Gem-4 (12)</button>
+          </div>
+          <div class="filter-grid">
+            <select id="model-filter"><option value="all">All models</option></select>
+            <select id="harness-filter"><option value="all">All harnesses</option></select>
+          </div>
+          <div class="filter-grid">
+            <select id="sort-select">
+              <option value="elo_desc">Sort: Holdout Elo ↓</option>
+              <option value="model">Sort: Model → Harness</option>
+              <option value="tokens_asc">Sort: Tokens ↑</option>
+              <option value="runs_desc">Sort: Eval runs ↓</option>
+              <option value="params_desc">Sort: Params ↓</option>
+              <option value="cache_asc">Sort: Cache % ↑</option>
+            </select>
+            <input type="search" id="quick-filter" placeholder="Filter id/run…">
+          </div>
+        </div>
+        <div class="sb-list" id="session-list"></div>
+      </aside>
+
+      <main class="workspace" id="workspace">
+        <div class="ws-header" id="ws-header"></div>
+        <div class="ws-body" id="ws-body">
+          <div class="ws-pane active" id="pane-transcript"></div>
+          <div class="ws-pane" id="pane-runs"></div>
+          <div class="ws-pane" id="pane-code"></div>
+          <div class="ws-pane" id="pane-cache"></div>
+          <div class="ws-pane" id="pane-compare"></div>
+        </div>
+      </main>
+    </section>
+
+    <!-- MODE 2: CROSS-SESSION SEARCH -->
+    <section class="view-panel" id="mode-search">
+      <div class="search-wrap">
+        <div class="card">
+          <h3>Search Across All 45 Sessions (Normalized Transcripts, Winning model.py, git_diff.patch)</h3>
+          <form class="search-form" id="global-search-form">
+            <input type="text" id="gs-query" placeholder="e.g. alpha_beta, quiescence, transposition, NNUE, torch.compile, timeout">
+            <select id="gs-scope">
+              <option value="all">Scope: All</option>
+              <option value="transcript">Scope: Transcripts</option>
+              <option value="code">Scope: Winning model.py</option>
+              <option value="diff">Scope: git_diff.patch</option>
+            </select>
+            <select id="gs-fam">
+              <option value="all">All families</option>
+              <option value="gpt6">GPT-6 only</option>
+              <option value="gem4">Gemini 4 only</option>
+            </select>
+            <select id="gs-harness">
+              <option value="all">All harnesses</option>
+              <option value="freehand">freehand</option>
+              <option value="pi">pi</option>
+              <option value="codex">codex</option>
+              <option value="agy">agy</option>
+            </select>
+            <label style="display:flex;align-items:center;gap:4px;"><input type="checkbox" id="gs-regex"> Regex</label>
+            <button class="btn btn-primary" type="submit">Search</button>
+          </form>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;" id="gs-presets">
+            <button class="chip" data-q="quiesc">quiesc</button>
+            <button class="chip" data-q="transposition">transposition</button>
+            <button class="chip" data-q="alpha.?beta" data-re="1">alpha-beta (regex)</button>
+            <button class="chip" data-q="PST|piece.?square" data-re="1">PST / piece-square</button>
+            <button class="chip" data-q="distill">distill</button>
+            <button class="chip" data-q="torch\.compile" data-re="1">torch.compile</button>
+            <button class="chip" data-q="independent_eval|eval\.py" data-re="1">eval calls</button>
+            <button class="chip" data-q="CUDA|OutOfMemory|Traceback" data-re="1">errors/OOM</button>
+          </div>
+        </div>
+        <div id="gs-results"></div>
+      </div>
+    </section>
+
+    <!-- MODE 3: 45-RUN MATRIX -->
+    <section class="view-panel" id="mode-matrix">
+      <div class="search-wrap" style="max-width: 1440px;">
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px;">
+            <h3 style="margin:0;">All 45 Primary Hardened 30/3 Modal L4 Sessions</h3>
+            <span style="color:var(--muted);font-size:12px;">Click column headers to sort; click any row to inspect transcript &amp; artifacts.</span>
+          </div>
+          <div style="overflow-x:auto;">
+            <table class="tbl" id="matrix-table"></table>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+</div>
+
+<script>
+const state = {
+  sessions: [],
+  opponents: [],
+  filtered: [],
+  activeId: null,
+  activeTab: "transcript",
+  activeMode: "inspector",
+  fam: "all",
+  model: "all",
+  harness: "all",
+  sort: "elo_desc",
+  quick: "",
+  txFilter: "all",
+  txSearch: "",
+  txCollapseLong: true,
+  txMinimap: true,
+  sidebarOpen: true,
+  activeEventIdx: null,
+  selectedRunId: null,
+  selectedFile: "best_model",
+  compareOtherId: null,
+  matrixSort: { key: "holdout_elo", dir: -1 },
+  cache: { transcript: {}, runs: {}, cache: {}, files: {} },
+  pendingJump: null,
+};
+let txObserver = null;
+
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;" }[c]));
+const fmtNum = (n, d = 0) => n == null ? "—" : Number(n).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+const fmtTok = (n) => n == null ? "—" : n >= 1e6 ? (n / 1e6).toFixed(2) + "M" : n >= 1e3 ? (n / 1e3).toFixed(0) + "k" : String(n);
+const harnessPill = (h) => `<span class="pill h-${esc(h)}">${esc(h)}</span>`;
+
+async function getJson(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return await res.json();
+}
+
+async function init() {
+  const data = await getJson("/api/sessions");
+  state.sessions = data.sessions || [];
+  state.opponents = data.opponents || [];
+  document.getElementById("hdr-count").textContent = `${state.sessions.length} hardened runs · 24 GPT-6 + 12 Gemini 4`;
+
+  const models = [...new Set(state.sessions.map((s) => s.model))].sort();
+  const harnesses = [...new Set(state.sessions.map((s) => s.harness))].sort();
+  document.getElementById("model-filter").innerHTML = `<option value="all">All models (${models.length})</option>` + models.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join("");
+  document.getElementById("harness-filter").innerHTML = `<option value="all">All harnesses (${harnesses.length})</option>` + harnesses.map((h) => `<option value="${esc(h)}">${esc(h)}</option>`).join("");
+
+  bindEvents();
+  applyFilters();
+  if (state.filtered.length) selectSession(state.filtered[0].id);
+  renderMatrix();
+}
+
+function bindEvents() {
+  document.querySelectorAll(".mode-tab").forEach((btn) => {
+    btn.addEventListener("click", () => switchMode(btn.dataset.mode));
+  });
+  document.querySelectorAll("#fam-filter .seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#fam-filter .seg-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.fam = btn.dataset.fam;
+      applyFilters();
+    });
+  });
+  document.getElementById("model-filter").addEventListener("change", (e) => { state.model = e.target.value; applyFilters(); });
+  document.getElementById("harness-filter").addEventListener("change", (e) => { state.harness = e.target.value; applyFilters(); });
+  document.getElementById("sort-select").addEventListener("change", (e) => { state.sort = e.target.value; applyFilters(); });
+  document.getElementById("quick-filter").addEventListener("input", (e) => { state.quick = e.target.value.toLowerCase(); applyFilters(); });
+
+  document.getElementById("global-search-form").addEventListener("submit", (e) => { e.preventDefault(); runGlobalSearch(); });
+  document.querySelectorAll("#gs-presets .chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.getElementById("gs-query").value = btn.dataset.q;
+      document.getElementById("gs-regex").checked = btn.dataset.re === "1";
+      runGlobalSearch();
+    });
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)) return;
+    if (e.key === "/") {
+      e.preventDefault();
+      if (state.activeMode === "inspector") {
+        const el = document.getElementById("tx-search-input");
+        if (el) el.focus();
+      } else if (state.activeMode === "search") {
+        document.getElementById("gs-query").focus();
+      }
+      return;
+    }
+    if (state.activeMode !== "inspector") return;
+    if (e.key === "j" || e.key === "k") {
+      const i = state.filtered.findIndex((s) => s.id === state.activeId);
+      const next = e.key === "j" ? Math.min(state.filtered.length - 1, i + 1) : Math.max(0, i - 1);
+      if (state.filtered[next]) selectSession(state.filtered[next].id);
+    } else if (e.key === "m" && state.activeTab === "transcript") {
+      toggleMinimap();
+    } else if (e.key === "s") {
+      toggleSidebar();
+    } else if (["1", "2", "3", "4", "5"].includes(e.key)) {
+      const tabs = ["transcript", "runs", "code", "cache", "compare"];
+      switchTab(tabs[Number(e.key) - 1]);
+    }
+  });
+}
+
+function switchMode(mode) {
+  state.activeMode = mode;
+  document.querySelectorAll(".mode-tab").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
+  document.querySelectorAll(".view-panel").forEach((p) => p.classList.toggle("active", p.id === `mode-${mode}`));
+}
+
+function applyFilters() {
+  let rows = state.sessions.filter((s) => {
+    if (state.fam !== "all" && s.family !== state.fam) return false;
+    if (state.model !== "all" && s.model !== state.model) return false;
+    if (state.harness !== "all" && s.harness !== state.harness) return false;
+    if (state.quick && !`${s.id} ${s.model} ${s.harness} ${s.best_run_id || ""}`.toLowerCase().includes(state.quick)) return false;
+    return true;
+  });
+  rows.sort((a, b) => {
+    switch (state.sort) {
+      case "model": return a.model.localeCompare(b.model) || a.harness.localeCompare(b.harness) || a.rep.localeCompare(b.rep);
+      case "tokens_asc": return a.tokens_total - b.tokens_total;
+      case "runs_desc": return b.runs_evaluated - a.runs_evaluated || b.holdout_elo - a.holdout_elo;
+      case "params_desc": return (b.param_count || 0) - (a.param_count || 0);
+      case "cache_asc": return (a.cache_hit_pct ?? 999) - (b.cache_hit_pct ?? 999);
+      default: return b.holdout_elo - a.holdout_elo;
+    }
+  });
+  state.filtered = rows;
+  renderSidebar();
+}
+
+function renderSidebar() {
+  const el = document.getElementById("session-list");
+  if (!state.filtered.length) {
+    el.innerHTML = `<div style="padding:16px;color:var(--muted);">No matching sessions.</div>`;
+    return;
+  }
+  el.innerHTML = state.filtered.map((s) => `
+    <div class="sess-item ${s.id === state.activeId ? "active" : ""}" data-id="${esc(s.id)}">
+      <div class="sess-top">
+        <span class="sess-model">${esc(s.model)} <span style="color:var(--muted);font-weight:400;">${esc(s.rep)}</span></span>
+        <span class="sess-elo">${s.holdout_elo.toFixed(1)}</span>
+      </div>
+      <div class="sess-meta">
+        ${harnessPill(s.harness)}
+        <span>${s.runs_evaluated}/${s.runs_total} runs</span>
+        <span>${fmtTok(s.tokens_total)} tok</span>
+        <span>${s.cache_hit_pct != null ? s.cache_hit_pct.toFixed(0) + "% hit" : ""}</span>
+      </div>
+    </div>
+  `).join("");
+  el.querySelectorAll(".sess-item").forEach((node) => {
+    node.addEventListener("click", () => selectSession(node.dataset.id));
+  });
+}
+
+async function selectSession(sid, targetTab = null, jump = null) {
+  state.activeId = sid;
+  state.selectedRunId = null;
+  if (jump) state.pendingJump = jump;
+  if (targetTab) state.activeTab = targetTab;
+  renderSidebar();
+  renderHeader();
+  await loadActiveTab();
+}
+
+function switchTab(tab) {
+  state.activeTab = tab;
+  document.querySelectorAll(".ws-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+  document.querySelectorAll(".ws-pane").forEach((p) => p.classList.toggle("active", p.id === `pane-${tab}`));
+  loadActiveTab();
+}
+
+function currentSession() {
+  return state.sessions.find((s) => s.id === state.activeId) || null;
+}
+
+function renderHeader() {
+  const s = currentSession();
+  const hdr = document.getElementById("ws-header");
+  if (!s) { hdr.innerHTML = ""; return; }
+  const ci = s.elo_ci95 ? `[${s.elo_ci95[0].toFixed(0)}, ${s.elo_ci95[1].toFixed(0)}]` : "";
+  const gap = s.elo_gap == null ? "—" : (s.elo_gap >= 0 ? `+${s.elo_gap.toFixed(1)}` : s.elo_gap.toFixed(1));
+  const tabs = [
+    ["transcript", `Transcript (${s.transcript_events})`],
+    ["runs", `Runs & Gauntlet (${s.runs_total})`],
+    ["code", "Winning Code & Diff"],
+    ["cache", `Cache & Context (${s.llm_calls})`],
+    ["compare", "Side-by-Side Compare"],
+  ];
+  hdr.innerHTML = `
+    <div class="ws-title-row">
+      <div class="ws-title">
+        <h2>${esc(s.model)} <span style="color:var(--muted);font-weight:400;">(${esc(s.rep)})</span></h2>
+        ${harnessPill(s.harness)}
+        <span class="badge-best">Best: ${esc(s.best_run_id || "—")}</span>
+        <span class="mono" style="font-size:11px;color:var(--muted);">${esc(s.id)}</span>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <button class="btn" id="btn-toggle-sidebar" style="font-size:12px;">${state.sidebarOpen ? "Hide Sessions (s)" : "Show Sessions (s)"}</button>
+        <a class="btn" href="${esc(s.raw_transcript_url)}" target="_blank" rel="noopener" style="text-decoration:none;font-size:12px;">Open raw transcript.html ↗</a>
+      </div>
+    </div>
+    <div class="ws-kpis">
+      <span>Holdout Elo: <b>${s.holdout_elo.toFixed(1)}</b> <small>${esc(ci)}</small></span>
+      <span>Search Best: <b>${s.search_best_elo != null ? s.search_best_elo.toFixed(1) : "—"}</b> (Δ ${gap})</span>
+      <span>Runs: <b>${s.runs_evaluated}</b> eval / ${s.runs_total}</span>
+      <span>Params: <b>${fmtNum(s.param_count)}</b></span>
+      <span>Move: <b>${s.ms_per_move != null ? s.ms_per_move + " ms" : "—"}</b></span>
+      <span>Tokens: <b>${fmtTok(s.tokens_total)}</b> (out ${fmtTok(s.tokens_output)})</span>
+      <span>Cache: <b>${s.cache_hit_pct != null ? s.cache_hit_pct.toFixed(1) + "%" : "—"}</b></span>
+      <span>Peak ctx: <b>${fmtTok(s.peak_context)}</b></span>
+      <span>Cost: <b>${s.cost_usd > 0 ? "$" + s.cost_usd.toFixed(2) : "$0"}</b></span>
+    </div>
+    <div class="ws-tabs">
+      ${tabs.map(([k, lbl]) => `<button class="ws-tab ${state.activeTab === k ? "active" : ""}" data-tab="${k}">${lbl}</button>`).join("")}
+    </div>
+  `;
+  hdr.querySelectorAll(".ws-tab").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
+  document.getElementById("btn-toggle-sidebar")?.addEventListener("click", toggleSidebar);
+}
+
+function toggleSidebar() {
+  state.sidebarOpen = !state.sidebarOpen;
+  document.getElementById("sidebar")?.classList.toggle("collapsed", !state.sidebarOpen);
+  const btn = document.getElementById("btn-toggle-sidebar");
+  if (btn) btn.textContent = state.sidebarOpen ? "Hide Sessions (s)" : "Show Sessions (s)";
+}
+
+function toggleMinimap() {
+  state.txMinimap = !state.txMinimap;
+  document.getElementById("tx-minimap")?.classList.toggle("hidden", !state.txMinimap);
+  document.getElementById("tx-toggle-minimap")?.classList.toggle("active", state.txMinimap);
+}
+
+async function fetchCached(kind, sid, url) {
+  if (!state.cache[kind][sid]) {
+    state.cache[kind][sid] = await getJson(url);
+  }
+  return state.cache[kind][sid];
+}
+
+async function fetchFileCached(sid, relpath) {
+  const key = `${sid}::${relpath}`;
+  if (!state.cache.files[key]) {
+    try {
+      state.cache.files[key] = await getJson(`/api/session/${encodeURIComponent(sid)}/file?path=${encodeURIComponent(relpath)}`);
+    } catch (e) {
+      state.cache.files[key] = { error: e.message };
+    }
+  }
+  return state.cache.files[key];
+}
+
+async function loadActiveTab() {
+  const s = currentSession();
+  if (!s) return;
+  document.getElementById("ws-body")?.classList.toggle("tx-mode", state.activeTab === "transcript");
+  document.querySelectorAll(".ws-pane").forEach((p) => p.classList.toggle("active", p.id === `pane-${state.activeTab}`));
+  if (state.activeTab === "transcript") await renderTranscript(s);
+  else if (state.activeTab === "runs") await renderRuns(s);
+  else if (state.activeTab === "code") await renderCode(s);
+  else if (state.activeTab === "cache") await renderCache(s);
+  else if (state.activeTab === "compare") await renderCompare(s);
+}
+
+/* --- TAB 1: TRANSCRIPT --- */
+function minimapSummary(ev) {
+  const firstLine = (raw) => {
+    if (!raw) return "";
+    let s = String(raw).replace(/<environment>[\s\S]*?<\/environment>\s*/g, "").trim();
+    if (!s) s = String(raw).trim();
+    for (const line of s.split("\n")) {
+      const t = line.trim();
+      if (t) return t.slice(0, 120);
+    }
+    return "";
+  };
+  const toolPreview = (ev) => {
+    const raw = (ev.tool_input || "").trim();
+    if (!raw) return ev.title || "";
+    if (raw.startsWith("{")) {
+      try {
+        const obj = JSON.parse(raw);
+        const path = obj.path || obj.Path || obj.file_path || obj.TargetFile || obj.command || obj.CommandLine;
+        if (path) return String(path).split("\n")[0].slice(0, 120);
+      } catch {}
+    }
+    for (const line of raw.split("\n")) {
+      const t = line.trim();
+      if (t && !t.startsWith("#")) return t.slice(0, 120);
+    }
+    return raw.split("\n")[0].slice(0, 120);
+  };
+
+  if (ev.kind === "user") {
+    return { pill: "USER", pillClass: "mm-user", preview: firstLine(ev.text) || "Prompt", tag: null };
+  }
+  if (ev.kind === "assistant") {
+    const onlyThink = !ev.text && !!ev.thinking;
+    return {
+      pill: onlyThink ? "THINK" : "ASST",
+      pillClass: onlyThink ? "mm-think" : "mm-asst",
+      preview: firstLine(ev.text || ev.thinking || ev.title) || ev.title || "Assistant turn",
+      tag: null,
+    };
+  }
+  if (ev.kind === "tool") {
+    const inp = ev.tool_input || "";
+    let tag = null;
+    if (ev.is_error) tag = { text: "ERR", cls: "mm-tag-err" };
+    else if (/modal_run\.py\s+eval|eval\.py|independent_eval/i.test(inp)) tag = { text: "EVAL", cls: "mm-tag-eval" };
+    else if (/modal_run\.py\s+train|\btrain\.py\b/i.test(inp)) tag = { text: "TRAIN", cls: "mm-tag-train" };
+    return {
+      pill: (ev.tool_name || "tool").slice(0, 16),
+      pillClass: "mm-tool",
+      preview: toolPreview(ev),
+      tag,
+    };
+  }
+  return {
+    pill: "END",
+    pillClass: "mm-result",
+    preview: firstLine(ev.text || ev.title) || ev.title || "Result",
+    tag: ev.is_error ? { text: "ERR", cls: "mm-tag-err" } : null,
+  };
+}
+
+function setActiveMinimap(idx) {
+  state.activeEventIdx = idx;
+  const mm = document.getElementById("tx-minimap");
+  if (!mm) return;
+  mm.querySelectorAll(".mm-item.active").forEach((n) => n.classList.remove("active"));
+  const row = mm.querySelector(`.mm-item[data-idx="${idx}"]`);
+  if (row) {
+    row.classList.add("active");
+    row.scrollIntoView({ block: "nearest" });
+  }
+}
+
+async function renderTranscript(s) {
+  const pane = document.getElementById("pane-transcript");
+  pane.innerHTML = `<div style="padding:14px 16px;color:var(--muted);">Loading transcript…</div>`;
+  const data = await fetchCached("transcript", s.id, `/api/session/${encodeURIComponent(s.id)}/transcript`);
+  const events = data.events || [];
+
+  const draw = () => {
+    if (txObserver) { txObserver.disconnect(); txObserver = null; }
+    const q = state.txSearch.trim().toLowerCase();
+    const filtered = events.filter((ev) => {
+      if (state.txFilter === "assistant" && ev.kind !== "assistant") return false;
+      if (state.txFilter === "thinking" && !ev.thinking) return false;
+      if (state.txFilter === "tools" && ev.kind !== "tool") return false;
+      if (state.txFilter === "errors" && !ev.is_error) return false;
+      if (state.txFilter === "evals") {
+        const blob = `${ev.tool_input || ""}\n${ev.tool_output || ""}\n${ev.text || ""}`;
+        if (!/eval\.py|train\.py|independent_eval|headline_score/i.test(blob)) return false;
+      }
+      if (q) {
+        const blob = `${ev.title || ""}\n${ev.text || ""}\n${ev.thinking || ""}\n${ev.tool_input || ""}\n${ev.tool_output || ""}`.toLowerCase();
+        if (!blob.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const chips = [
+      ["all", `All (${events.length})`],
+      ["assistant", `Assistant (${events.filter((e) => e.kind === "assistant").length})`],
+      ["thinking", `Thinking (${events.filter((e) => e.thinking).length})`],
+      ["tools", `Tools (${events.filter((e) => e.kind === "tool").length})`],
+      ["evals", "Train / Eval"],
+      ["errors", `Errors (${events.filter((e) => e.is_error).length})`],
+    ];
+
+    const hl = (txt) => {
+      const safe = esc(txt);
+      if (!q) return safe;
+      const re = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
+      return safe.replace(re, (m) => `<mark class="hl">${m}</mark>`);
+    };
+
+    const renderBlock = (lbl, txt, collapsible = false) => {
+      if (!txt) return "";
+      const lines = txt.split("\n").length;
+      if (collapsible && state.txCollapseLong && lines > 14) {
+        return `<details class="ev-details"><summary>${lbl} (${lines} lines, ${txt.length.toLocaleString()} chars — click to expand)</summary><pre class="codebox">${hl(txt)}</pre></details>`;
+      }
+      return `<div class="ev-section-lbl">${lbl}</div><pre class="codebox">${hl(txt)}</pre>`;
+    };
+
+    pane.innerHTML = `
+      <div class="tx-bar">
+        ${chips.map(([k, l]) => `<button class="chip ${state.txFilter === k ? "active" : ""}" data-f="${k}">${l}</button>`).join("")}
+        <button class="chip ${state.txMinimap ? "active" : ""}" id="tx-toggle-minimap" style="margin-left:auto;">Minimap (m)</button>
+        <input type="search" id="tx-search-input" value="${esc(state.txSearch)}" placeholder="Search in transcript (/)…" style="min-width:200px;">
+        <button class="chip" id="tx-toggle-collapse">${state.txCollapseLong ? "Expand outputs" : "Collapse outputs"}</button>
+        <span style="color:var(--muted);font-size:12px;">${filtered.length} shown</span>
+      </div>
+      <div class="tx-split">
+        <aside class="tx-minimap ${state.txMinimap ? "" : "hidden"}" id="tx-minimap" aria-label="Transcript minimap">
+          ${filtered.map((ev) => {
+            const mm = minimapSummary(ev);
+            return `
+              <div class="mm-item ${ev.is_error ? "mm-err" : ""} ${state.activeEventIdx === ev.idx ? "active" : ""}" data-idx="${ev.idx}" title="#${ev.idx} ${esc(mm.pill)}: ${esc(mm.preview)}">
+                <div class="mm-top">
+                  <span class="mm-idx">#${ev.idx}</span>
+                  <span class="mm-pill ${mm.pillClass}">${esc(mm.pill)}</span>
+                  ${mm.tag ? `<span class="mm-tag ${mm.tag.cls}">${mm.tag.text}</span>` : ""}
+                </div>
+                <div class="mm-preview">${esc(mm.preview)}</div>
+              </div>
+            `;
+          }).join("") || `<div style="padding:10px;color:var(--muted);">No turns.</div>`}
+        </aside>
+        <div class="tx-stream" id="tx-stream">
+          <div id="tx-events">
+            ${filtered.map((ev) => {
+              const roleClass = `role-${ev.kind}`;
+              const meta = [];
+              if (ev.round && ev.round > 1) meta.push(`round ${ev.round}`);
+              if (ev.duration_ms != null) meta.push(`${(ev.duration_ms / 1000).toFixed(1)}s`);
+              if (ev.exit_code != null) meta.push(`exit ${ev.exit_code}`);
+              if (ev.usage) meta.push(`ctx ${fmtTok((ev.usage.input || 0) + (ev.usage.cacheRead || 0) + (ev.usage.cacheWrite || 0))} · out ${fmtTok(ev.usage.output)}`);
+              const isJump = state.pendingJump && state.pendingJump.source === "transcript" && state.pendingJump.event_idx === ev.idx;
+              return `
+                <article class="ev-card ${ev.is_error ? "ev-error" : ""} ${isJump ? "ev-highlight" : ""}" id="ev-${ev.idx}" data-idx="${ev.idx}">
+                  <div class="ev-head">
+                    <div class="ev-head-left">
+                      <span class="ev-idx">#${ev.idx}</span>
+                      <span class="ev-role ${roleClass}">${esc(ev.kind)}</span>
+                      <b>${esc(ev.title || ev.tool_name || "")}</b>
+                      ${ev.is_error ? `<span class="badge-err">ERROR</span>` : ""}
+                    </div>
+                    <div class="ev-head-right">${esc(meta.join(" · "))}</div>
+                  </div>
+                  <div class="ev-body">
+                    ${ev.thinking ? `<details class="ev-details" ${state.txFilter === "thinking" ? "open" : ""}><summary>Thinking (${ev.thinking.length.toLocaleString()} chars)</summary><pre class="codebox">${hl(ev.thinking)}</pre></details>` : ""}
+                    ${ev.text ? renderBlock(ev.kind === "user" ? "Prompt" : "Response", ev.text, ev.kind === "user") : ""}
+                    ${ev.tool_input ? renderBlock("Command / Args", ev.tool_input, false) : ""}
+                    ${ev.tool_output ? renderBlock("Output", ev.tool_output, true) : ""}
+                  </div>
+                </article>
+              `;
+            }).join("") || `<div class="card">No events match current filter.</div>`}
+          </div>
+        </div>
+      </div>
+    `;
+
+    pane.querySelectorAll(".tx-bar .chip[data-f]").forEach((b) => {
+      b.addEventListener("click", () => { state.txFilter = b.dataset.f; draw(); });
+    });
+    document.getElementById("tx-toggle-minimap").addEventListener("click", toggleMinimap);
+    document.getElementById("tx-toggle-collapse").addEventListener("click", () => { state.txCollapseLong = !state.txCollapseLong; draw(); });
+    const inp = document.getElementById("tx-search-input");
+    inp.addEventListener("input", (e) => {
+      const pos = e.target.selectionStart;
+      state.txSearch = e.target.value;
+      draw();
+      const restored = document.getElementById("tx-search-input");
+      if (restored) { restored.focus(); restored.setSelectionRange(pos, pos); }
+    });
+
+    const streamEl = document.getElementById("tx-stream");
+    document.getElementById("tx-minimap")?.querySelectorAll(".mm-item").forEach((row) => {
+      row.addEventListener("click", () => {
+        const idx = Number(row.dataset.idx);
+        const card = document.getElementById(`ev-${idx}`);
+        if (card) {
+          streamEl.querySelectorAll(".ev-highlight").forEach((c) => c.classList.remove("ev-highlight"));
+          card.classList.add("ev-highlight");
+          card.scrollIntoView({ behavior: "smooth", block: "start" });
+          setActiveMinimap(idx);
+        }
+      });
+    });
+
+    if (streamEl && "IntersectionObserver" in window) {
+      txObserver = new IntersectionObserver((entries) => {
+        const visible = entries.filter((en) => en.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+        if (visible.length) setActiveMinimap(Number(visible[0].target.dataset.idx));
+      }, { root: streamEl, rootMargin: "0px 0px -70% 0px", threshold: 0.01 });
+      streamEl.querySelectorAll(".ev-card").forEach((card) => txObserver.observe(card));
+    }
+
+    if (state.pendingJump && state.pendingJump.source === "transcript") {
+      const targetIdx = state.pendingJump.event_idx;
+      const target = document.getElementById(`ev-${targetIdx}`);
+      if (target) target.scrollIntoView({ behavior: "smooth", block: "center" });
+      if (targetIdx != null) setActiveMinimap(targetIdx);
+      state.pendingJump = null;
+    } else if (filtered.length) {
+      setActiveMinimap(filtered[0].idx);
+    }
+  };
+  draw();
+}
+
+/* --- TAB 2: RUNS & GAUNTLET --- */
+async function renderRuns(s) {
+  const pane = document.getElementById("pane-runs");
+  pane.innerHTML = `<div style="color:var(--muted);">Loading runs…</div>`;
+  const data = await fetchCached("runs", s.id, `/api/session/${encodeURIComponent(s.id)}/runs`);
+  const runs = data.runs || [];
+  const opps = data.opponents || state.opponents;
+  if (!state.selectedRunId || !runs.some((r) => r.run_id === state.selectedRunId)) {
+    state.selectedRunId = data.best_run_id || (runs[0] && runs[0].run_id) || null;
+  }
+
+  const evalRuns = runs.filter((r) => r.search_elo != null);
+  const svgChart = (() => {
+    if (!evalRuns.length) return `<div style="color:var(--muted);">No evaluated runs in session.</div>`;
+    const w = 780, h = 150, ml = 46, mr = 18, mt = 14, mb = 24;
+    const minY = Math.min(...evalRuns.map((r) => r.search_elo), s.holdout_elo) - 40;
+    const maxY = Math.max(...evalRuns.map((r) => r.search_elo), s.holdout_elo) + 40;
+    const maxX = Math.max(30, ...evalRuns.map((r) => r.wall_min ?? 30));
+    const sx = (x) => ml + (x / maxX) * (w - ml - mr);
+    const sy = (y) => h - mb - ((y - minY) / Math.max(1, maxY - minY)) * (h - mt - mb);
+    let best = -Infinity;
+    const pts = evalRuns.map((r, i) => {
+      const x = r.wall_min != null ? r.wall_min : ((i + 1) / evalRuns.length) * 30;
+      best = Math.max(best, r.search_elo);
+      return { x: sx(x), y: sy(r.search_elo), by: sy(best), r };
+    });
+    const bestPath = pts.map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.by.toFixed(1)}`).join(" ");
+    const hy = sy(s.holdout_elo).toFixed(1);
+    return `
+      <svg viewBox="0 0 ${w} ${h}" style="width:100%;max-width:860px;height:auto;display:block;">
+        <line x1="${ml}" y1="${hy}" x2="${w - mr}" y2="${hy}" stroke="#1d4ed8" stroke-dasharray="4 3" stroke-width="1.2"/>
+        <text x="${w - mr}" y="${Number(hy) - 4}" text-anchor="end" font-size="10" fill="#1d4ed8">Holdout ${s.holdout_elo.toFixed(1)}</text>
+        <path d="${bestPath}" fill="none" stroke="#1c1b18" stroke-width="1.8"/>
+        ${pts.map((p) => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${p.r.is_best ? 5 : 3.5}" fill="${p.r.is_best ? "#15803d" : "#1c1b18"}"><title>${esc(p.r.run_id)}: ${p.r.search_elo} Elo @ ${p.r.wall_min ?? "?"}m</title></circle>`).join("")}
+        <text x="${ml}" y="${h - 6}" font-size="10" fill="#6e6a62">0m</text>
+        <text x="${w - mr}" y="${h - 6}" text-anchor="end" font-size="10" fill="#6e6a62">${maxX.toFixed(0)}m</text>
+        <text x="4" y="${mt + 8}" font-size="10" fill="#6e6a62">${maxY.toFixed(0)}</text>
+        <text x="4" y="${h - mb}" font-size="10" fill="#6e6a62">${minY.toFixed(0)}</text>
+      </svg>
+    `;
+  })();
+
+  const sel = runs.find((r) => r.run_id === state.selectedRunId);
+  pane.innerHTML = `
+    <div class="card">
+      <h3>Search Elo Over Session Time vs. Final Holdout Elo</h3>
+      ${svgChart}
+    </div>
+    <div class="card">
+      <h3>All Runs (${runs.length}) — click any row to inspect config, logs &amp; model.py</h3>
+      <div style="overflow-x:auto;">
+        <table class="tbl">
+          <thead><tr><th>Run ID</th><th>Min</th><th class="num">Search Elo</th><th class="num">Params</th><th class="num">Train s</th><th class="num">ms/move</th><th>9-Rung Mean Score</th></tr></thead>
+          <tbody>
+            ${runs.map((r) => {
+              const vals = opps.map((o) => r.gauntlet[o]).filter((v) => v != null);
+              const mean = vals.length ? (vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+              return `
+                <tr class="run-row ${r.run_id === state.selectedRunId ? "selected" : ""}" data-run="${esc(r.run_id)}" style="cursor:pointer;">
+                  <td class="mono">${esc(r.run_id)} ${r.is_best ? `<span class="badge-best">BEST</span>` : ""}</td>
+                  <td class="num">${r.wall_min != null ? r.wall_min.toFixed(1) : "—"}</td>
+                  <td class="num">${r.search_elo != null ? r.search_elo.toFixed(1) : "failed/no eval"}</td>
+                  <td class="num">${fmtNum(r.param_count)}</td>
+                  <td class="num">${r.train_wall_s != null ? r.train_wall_s.toFixed(1) : "—"}</td>
+                  <td class="num">${r.ms_per_move != null ? r.ms_per_move : "—"}</td>
+                  <td>${mean != null ? `<div class="bar-mini"><div class="bar-track"><div class="bar-fill" style="width:${mean.toFixed(1)}%"></div></div><span class="mono">${mean.toFixed(1)}%</span></div>` : "—"}</td>
+                </tr>
+              `;
+            }).join("")}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <div class="card" id="run-detail-card"></div>
+  `;
+
+  pane.querySelectorAll(".run-row").forEach((tr) => {
+    tr.addEventListener("click", () => { state.selectedRunId = tr.dataset.run; renderRuns(s); });
+  });
+
+  if (sel) {
+    const dcard = document.getElementById("run-detail-card");
+    const holdG = s.gauntlet || {};
+    const rungHtml = opps.map((o) => {
+      const sc = sel.is_best && holdG[o] != null ? holdG[o] : sel.gauntlet[o];
+      return `<tr><td class="mono">${esc(o)}</td><td style="width:220px;"><div class="bar-track"><div class="bar-fill" style="width:${sc ?? 0}%"></div></div></td><td class="num">${sc != null ? sc.toFixed(1) + "%" : "—"}</td></tr>`;
+    }).join("");
+    dcard.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+        <h3 style="margin:0;">Run Detail: <span class="mono">${esc(sel.run_id)}</span> ${sel.is_best ? "(Holdout gauntlet shown)" : "(Search gauntlet)"}</h3>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;" id="run-artifact-btns">
+          ${sel.has_model ? `<button class="chip active" data-p="runs/${esc(sel.run_id)}/model.py">model.py</button>` : ""}
+          ${sel.has_config ? `<button class="chip" data-p="runs/${esc(sel.run_id)}/config.json">config.json</button>` : ""}
+          ${sel.has_train_log ? `<button class="chip" data-p="runs/${esc(sel.run_id)}/train.log">train.log</button>` : ""}
+          ${sel.has_eval_log ? `<button class="chip" data-p="runs/${esc(sel.run_id)}/eval.log">eval.log</button>` : ""}
+          ${sel.has_patch ? `<button class="chip" data-p="runs/${esc(sel.run_id)}/workspace.patch">workspace.patch</button>` : ""}
+        </div>
+      </div>
+      <div class="split-2">
+        <div>
+          <table class="tbl"><thead><tr><th>Opponent</th><th>Score</th><th class="num">%</th></tr></thead><tbody>${rungHtml}</tbody></table>
+        </div>
+        <div>
+          <div id="run-file-viewer" style="border:1px solid var(--line);border-radius:6px;padding:8px;background:var(--bg);max-height:420px;overflow:auto;"><span style="color:var(--muted);">Loading artifact…</span></div>
+        </div>
+      </div>
+    `;
+    const loadRunArt = async (rel) => {
+      const box = document.getElementById("run-file-viewer");
+      const f = await fetchFileCached(s.id, rel);
+      box.innerHTML = f.error ? `<span style="color:var(--err);">${esc(f.error)}</span>` : `<pre class="codebox">${esc(f.content)}</pre>`;
+    };
+    const btns = dcard.querySelectorAll("#run-artifact-btns .chip");
+    btns.forEach((b) => b.addEventListener("click", () => {
+      btns.forEach((x) => x.classList.remove("active"));
+      b.classList.add("active");
+      loadRunArt(b.dataset.p);
+    }));
+    if (btns[0]) loadRunArt(btns[0].dataset.p);
+  }
+}
+
+/* --- TAB 3: WINNING CODE & DIFF --- */
+async function renderCode(s) {
+  const pane = document.getElementById("pane-code");
+  const runsData = await fetchCached("runs", s.id, `/api/session/${encodeURIComponent(s.id)}/runs`);
+  const bestRun = s.best_run_id;
+  const relMap = {
+    best_model: bestRun ? `runs/${bestRun}/model.py` : null,
+    best_config: bestRun ? `runs/${bestRun}/config.json` : null,
+    git_diff: "raw/git_diff.patch",
+    git_log: "raw/git_log.txt",
+    ind_log: "independent_eval.log",
+  };
+  let curPath = relMap[state.selectedFile] || state.selectedFile;
+  if (!curPath || curPath === "best_model") curPath = relMap.best_model || "raw/git_diff.patch";
+
+  const drawFile = async (rel, jumpLine = null) => {
+    const f = await fetchFileCached(s.id, rel);
+    const bodyEl = document.getElementById("code-body");
+    if (f.error) { bodyEl.innerHTML = `<div style="color:var(--err);">${esc(f.error)}</div>`; return; }
+    const isDiff = rel.endsWith(".patch") || rel.endsWith(".diff");
+    const lines = f.content.split("\n");
+    const html = lines.map((ln, i) => {
+      const no = i + 1;
+      const cls = isDiff
+        ? (ln.startsWith("+") && !ln.startsWith("+++") ? "diff-line-add" : ln.startsWith("-") && !ln.startsWith("---") ? "diff-line-del" : ln.startsWith("@@") ? "diff-line-hunk" : "")
+        : "";
+      const hi = jumpLine === no ? `style="background:#fef08a;" id="code-jump-line"` : "";
+      return `<span class="${cls}" ${hi}><span style="color:var(--muted);user-select:none;display:inline-block;width:44px;">${no}</span>${esc(ln)}</span>`;
+    }).join("\n");
+    bodyEl.innerHTML = `<div style="color:var(--muted);font-size:11.5px;margin-bottom:6px;">${esc(rel)} · ${fmtNum(f.size)} bytes ${f.truncated ? "(truncated at 512 KiB)" : ""}</div><pre class="codebox">${html}</pre>`;
+    if (jumpLine) {
+      const target = document.getElementById("code-jump-line");
+      if (target) target.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  };
+
+  let jumpLine = null;
+  if (state.pendingJump) {
+    if (state.pendingJump.source === "code" && relMap.best_model) curPath = relMap.best_model;
+    if (state.pendingJump.source === "diff") curPath = "raw/git_diff.patch";
+    jumpLine = state.pendingJump.line_no || null;
+    state.pendingJump = null;
+  }
+
+  const runOpts = (runsData.runs || []).filter((r) => r.has_model).map((r) => `<option value="runs/${esc(r.run_id)}/model.py" ${curPath === `runs/${r.run_id}/model.py` ? "selected" : ""}>Run ${esc(r.run_id)} (${r.search_elo ?? "?"} Elo)</option>`).join("");
+  pane.innerHTML = `
+    <div class="card">
+      <div class="file-toolbar">
+        ${bestRun ? `<button class="chip ${curPath === relMap.best_model ? "active" : ""}" data-path="${esc(relMap.best_model)}">Best model.py</button>` : ""}
+        ${bestRun ? `<button class="chip ${curPath === relMap.best_config ? "active" : ""}" data-path="${esc(relMap.best_config)}">Best config.json</button>` : ""}
+        <button class="chip ${curPath === "raw/git_diff.patch" ? "active" : ""}" data-path="raw/git_diff.patch">git_diff.patch</button>
+        <button class="chip ${curPath === "raw/git_log.txt" ? "active" : ""}" data-path="raw/git_log.txt">git_log.txt</button>
+        <button class="chip ${curPath === "independent_eval.log" ? "active" : ""}" data-path="independent_eval.log">independent_eval.log</button>
+        <select id="code-run-pick" style="margin-left:auto;"><option value="">Other run model.py…</option>${runOpts}</select>
+      </div>
+      <div id="code-body">Loading…</div>
+    </div>
+  `;
+  pane.querySelectorAll(".file-toolbar .chip").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.selectedFile = b.dataset.path;
+      pane.querySelectorAll(".file-toolbar .chip").forEach((x) => x.classList.toggle("active", x === b));
+      drawFile(b.dataset.path);
+    });
+  });
+  document.getElementById("code-run-pick").addEventListener("change", (e) => {
+    if (!e.target.value) return;
+    state.selectedFile = e.target.value;
+    pane.querySelectorAll(".file-toolbar .chip").forEach((x) => x.classList.remove("active"));
+    drawFile(e.target.value);
+  });
+  await drawFile(curPath, jumpLine);
+}
+
+/* --- TAB 4: CACHE & TELEMETRY --- */
+async function renderCache(s) {
+  const pane = document.getElementById("pane-cache");
+  pane.innerHTML = `<div style="color:var(--muted);">Loading cache telemetry…</div>`;
+  const data = await fetchCached("cache", s.id, `/api/session/${encodeURIComponent(s.id)}/cache`);
+  const tl = data.timeline || [];
+  const cs = data.cache_summary || {};
+
+  const svg = (() => {
+    if (!tl.length) return `<div style="color:var(--muted);">No per-call cache telemetry recorded.</div>`;
+    const w = 780, h = 160, ml = 46, mr = 38, mt = 14, mb = 24;
+    const maxP = Math.max(1000, ...tl.map((d) => d.prompt_tokens || 0));
+    const sx = (i) => ml + (tl.length === 1 ? 0.5 : i / (tl.length - 1)) * (w - ml - mr);
+    const syP = (v) => h - mb - (v / maxP) * (h - mt - mb);
+    const syH = (v) => h - mb - v * (h - mt - mb);
+    const pPath = tl.map((d, i) => `${i === 0 ? "M" : "L"}${sx(i).toFixed(1)},${syP(d.prompt_tokens || 0).toFixed(1)}`).join(" ");
+    const hPath = tl.map((d, i) => `${i === 0 ? "M" : "L"}${sx(i).toFixed(1)},${syH(d.hit_rate || 0).toFixed(1)}`).join(" ");
+    return `
+      <svg viewBox="0 0 ${w} ${h}" style="width:100%;max-width:860px;height:auto;display:block;">
+        <path d="${pPath}" fill="none" stroke="#1c1b18" stroke-width="1.8"/>
+        <path d="${hPath}" fill="none" stroke="#1d4ed8" stroke-width="1.4" stroke-dasharray="3 2"/>
+        ${tl.map((d, i) => (i > 0 && (d.hit_rate || 0) < 0.5) ? `<circle cx="${sx(i).toFixed(1)}" cy="${syH(d.hit_rate || 0).toFixed(1)}" r="3.5" fill="#b91c1c"><title>Call ${i + 1}: ${((d.hit_rate || 0) * 100).toFixed(1)}% hit (${fmtNum(d.uncached)} uncached)</title></circle>` : "").join("")}
+        <text x="4" y="${mt + 8}" font-size="10" fill="#1c1b18">${fmtTok(maxP)}</text>
+        <text x="${w - 4}" y="${mt + 8}" text-anchor="end" font-size="10" fill="#1d4ed8">100%</text>
+        <text x="${ml}" y="${h - 6}" font-size="10" fill="#6e6a62">Call 1</text>
+        <text x="${w - mr}" y="${h - 6}" text-anchor="end" font-size="10" fill="#6e6a62">Call ${tl.length}</text>
+      </svg>
+    `;
+  })();
+
+  pane.innerHTML = `
+    <div class="card">
+      <h3>Prompt Context (black) &amp; Cache Hit Rate % (blue dashed; red dots = hit &lt; 50% after call 1)</h3>
+      <div class="ws-kpis" style="margin-top:0;">
+        <span>LLM Calls: <b>${tl.length}</b></span>
+        <span>Turn-1 Prompt: <b>${fmtNum(cs.first_prompt_tokens)}</b></span>
+        <span>Peak Prompt: <b>${fmtNum(cs.peak_prompt_tokens)}</b></span>
+        <span>Hit Rate: <b>${cs.cache_hit_rate != null ? (cs.cache_hit_rate * 100).toFixed(1) + "%" : "—"}</b></span>
+        <span>Uncached Total: <b>${fmtNum(cs.total_uncached_prompt)}</b></span>
+        <span>Cache Read: <b>${fmtNum(cs.total_cache_read)}</b></span>
+      </div>
+      ${svg}
+    </div>
+    <div class="card">
+      <h3>Per-Call Breakdown</h3>
+      <div style="max-height:420px;overflow:auto;">
+        <table class="tbl">
+          <thead><tr><th>#</th><th class="num">Prompt tok</th><th class="num">Cache Read</th><th class="num">Cache Write</th><th class="num">Uncached</th><th class="num">Hit %</th><th class="num">Output</th><th class="num">Reasoning</th></tr></thead>
+          <tbody>
+            ${tl.map((d, i) => {
+              const hr = (d.hit_rate || 0) * 100;
+              const miss = i > 0 && hr < 50;
+              return `<tr ${miss ? `style="background:#fef2f2;"` : ""}><td class="mono">${i + 1}</td><td class="num">${fmtNum(d.prompt_tokens)}</td><td class="num">${fmtNum(d.cache_read)}</td><td class="num">${fmtNum(d.cache_write)}</td><td class="num">${fmtNum(d.uncached)}</td><td class="num">${hr.toFixed(1)}%</td><td class="num">${fmtNum(d.output)}</td><td class="num">${fmtNum(d.reasoning)}</td></tr>`;
+            }).join("")}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+/* --- TAB 5: COMPARE --- */
+async function renderCompare(s) {
+  const pane = document.getElementById("pane-compare");
+  if (!state.compareOtherId || state.compareOtherId === s.id) {
+    const peer = state.sessions.find((x) => x.id !== s.id && x.model === s.model) || state.sessions.find((x) => x.id !== s.id);
+    state.compareOtherId = peer ? peer.id : s.id;
+  }
+  const b = state.sessions.find((x) => x.id === state.compareOtherId) || s;
+
+  const opts = state.sessions.map((x) => `<option value="${esc(x.id)}" ${x.id === b.id ? "selected" : ""}>${esc(x.model)} · ${esc(x.harness)} ${esc(x.rep)} (${x.holdout_elo.toFixed(1)} Elo)</option>`).join("");
+  const metrics = [
+    ["Model / Harness", `${s.model} (${s.harness} ${s.rep})`, `${b.model} (${b.harness} ${b.rep})`],
+    ["Holdout Elo", s.holdout_elo.toFixed(1), b.holdout_elo.toFixed(1)],
+    ["Search Best Elo", s.search_best_elo ?? "—", b.search_best_elo ?? "—"],
+    ["Evaluated Runs", `${s.runs_evaluated}/${s.runs_total}`, `${b.runs_evaluated}/${b.runs_total}`],
+    ["Param Count", fmtNum(s.param_count), fmtNum(b.param_count)],
+    ["Move Latency", s.ms_per_move != null ? s.ms_per_move + " ms" : "—", b.ms_per_move != null ? b.ms_per_move + " ms" : "—"],
+    ["Total Tokens", fmtTok(s.tokens_total), fmtTok(b.tokens_total)],
+    ["Cache Hit %", s.cache_hit_pct != null ? s.cache_hit_pct.toFixed(1) + "%" : "—", b.cache_hit_pct != null ? b.cache_hit_pct.toFixed(1) + "%" : "—"],
+    ["Peak Context", fmtTok(s.peak_context), fmtTok(b.peak_context)],
+  ];
+
+  const [codeA, codeB] = await Promise.all([
+    s.best_run_id ? fetchFileCached(s.id, `runs/${s.best_run_id}/model.py`) : { content: "" },
+    b.best_run_id ? fetchFileCached(b.id, `runs/${b.best_run_id}/model.py`) : { content: "" },
+  ]);
+
+  pane.innerHTML = `
+    <div class="card">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+        <b>Compare against:</b>
+        <select id="cmp-select">${opts}</select>
+      </div>
+      <div class="split-2">
+        <table class="tbl"><thead><tr><th>Metric</th><th class="num">Session A</th><th class="num">Session B</th></tr></thead>
+          <tbody>${metrics.map(([k, v1, v2]) => `<tr><td>${esc(k)}</td><td class="num">${esc(v1)}</td><td class="num">${esc(v2)}</td></tr>`).join("")}</tbody>
+        </table>
+        <table class="tbl"><thead><tr><th>Gauntlet</th><th class="num">A %</th><th class="num">B %</th><th class="num">A−B</th></tr></thead>
+          <tbody>${state.opponents.map((o) => {
+            const va = s.gauntlet[o], vb = b.gauntlet[o];
+            const d = va != null && vb != null ? (va - vb).toFixed(1) : "—";
+            return `<tr><td class="mono">${esc(o)}</td><td class="num">${va != null ? va.toFixed(1) : "—"}</td><td class="num">${vb != null ? vb.toFixed(1) : "—"}</td><td class="num">${va != null && vb != null && va - vb > 0 ? "+" : ""}${d}</td></tr>`;
+          }).join("")}</tbody>
+        </table>
+      </div>
+    </div>
+    <div class="split-2">
+      <div class="card"><h3>A: ${esc(s.model)} ${esc(s.harness)} (${esc(s.best_run_id)})</h3><pre class="codebox" style="max-height:460px;overflow:auto;">${esc(codeA.content || codeA.error || "")}</pre></div>
+      <div class="card"><h3>B: ${esc(b.model)} ${esc(b.harness)} (${esc(b.best_run_id)})</h3><pre class="codebox" style="max-height:460px;overflow:auto;">${esc(codeB.content || codeB.error || "")}</pre></div>
+    </div>
+  `;
+  document.getElementById("cmp-select").addEventListener("change", (e) => { state.compareOtherId = e.target.value; renderCompare(s); });
+}
+
+/* --- MODE 2: CROSS-SESSION SEARCH --- */
+async function runGlobalSearch() {
+  const q = document.getElementById("gs-query").value.trim();
+  const resEl = document.getElementById("gs-results");
+  if (!q) { resEl.innerHTML = ""; return; }
+  resEl.innerHTML = `<div class="card">Searching 45 sessions…</div>`;
+  const params = new URLSearchParams({
+    q,
+    scope: document.getElementById("gs-scope").value,
+    family: document.getElementById("gs-fam").value,
+    harness: document.getElementById("gs-harness").value,
+    regex: document.getElementById("gs-regex").checked ? "1" : "0",
+  });
+  const data = await getJson(`/api/search?${params}`);
+  if (data.error) { resEl.innerHTML = `<div class="card" style="color:var(--err);">${esc(data.error)}</div>`; return; }
+
+  const mPills = Object.entries(data.by_model || {}).sort((a, b) => b[1] - a[1]).map(([m, c]) => `<span class="pill" style="background:var(--surface-2);border-color:var(--line);">${esc(m)}: ${c}</span>`).join(" ");
+  const hPills = Object.entries(data.by_harness || {}).sort((a, b) => b[1] - a[1]).map(([h, c]) => `${harnessPill(h)} <span class="mono" style="margin-right:6px;">${c}</span>`).join(" ");
+
+  resEl.innerHTML = `
+    <div class="card">
+      <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:6px;">
+        <b>${fmtNum(data.total_hits)} hits</b> across <b>${data.sessions_matched}</b> sessions
+        <span>${hPills}</span>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">${mPills}</div>
+    </div>
+    ${(data.results || []).map((r) => `
+      <div class="card" style="padding:10px 12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;flex-wrap:wrap;">
+          <div>
+            <b>${esc(r.model)}</b> (${esc(r.rep)}) ${harnessPill(r.harness)}
+            <span class="mono" style="margin-left:6px;color:var(--muted);">${r.holdout_elo.toFixed(1)} Elo · best ${esc(r.best_run_id)}</span>
+          </div>
+          <span class="mono" style="font-weight:600;">${r.hit_count} hits</span>
+        </div>
+        ${r.matches.map((m) => `
+          <div class="search-match" data-sid="${esc(r.session_id)}" data-src="${esc(m.source)}" data-ev="${m.event_idx ?? ""}" data-ln="${m.line_no ?? ""}">
+            <span class="pill" style="background:var(--surface-2);border-color:var(--line);">${esc(m.source)}${m.event_idx != null ? ` #${m.event_idx}` : `:${m.line_no}`}</span>
+            <span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(m.snippet)}</span>
+          </div>
+        `).join("")}
+      </div>
+    `).join("")}
+  `;
+
+  resEl.querySelectorAll(".search-match").forEach((node) => {
+    node.addEventListener("click", () => {
+      const sid = node.dataset.sid;
+      const src = node.dataset.src;
+      const tab = src === "transcript" ? "transcript" : "code";
+      const jump = {
+        source: src,
+        event_idx: node.dataset.ev !== "" ? Number(node.dataset.ev) : null,
+        line_no: node.dataset.ln !== "" ? Number(node.dataset.ln) : null,
+      };
+      switchMode("inspector");
+      selectSession(sid, tab, jump);
+    });
+  });
+}
+
+/* --- MODE 3: 45-RUN MATRIX --- */
+function renderMatrix() {
+  const tbl = document.getElementById("matrix-table");
+  const { key, dir } = state.matrixSort;
+  const rows = [...state.sessions].sort((a, b) => {
+    const va = a[key], vb = b[key];
+    if (typeof va === "string" || typeof vb === "string") return dir * String(va ?? "").localeCompare(String(vb ?? ""));
+    return dir * ((va ?? -1e18) - (vb ?? -1e18));
+  });
+  const cols = [
+    ["model", "Model", false],
+    ["harness", "Harness", false],
+    ["rep", "Rep", false],
+    ["holdout_elo", "Holdout Elo", true],
+    ["elo_gap", "Search Δ", true],
+    ["runs_evaluated", "Eval Runs", true],
+    ["param_count", "Params", true],
+    ["ms_per_move", "ms/move", true],
+    ["tokens_total", "Tokens", true],
+    ["cost_usd", "Cost $", true],
+    ["cache_hit_pct", "Cache %", true],
+    ["peak_context", "Peak Ctx", true],
+  ];
+  tbl.innerHTML = `
+    <thead>
+      <tr>
+        ${cols.map(([k, lbl, num]) => `<th class="${num ? "num" : ""}" data-k="${k}">${esc(lbl)} ${key === k ? (dir < 0 ? "↓" : "↑") : ""}</th>`).join("")}
+        <th>9-Rung Gauntlet (rand → sf1k)</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${rows.map((s) => {
+        const strip = state.opponents.map((o) => {
+          const v = s.gauntlet[o] ?? 0;
+          const bg = v >= 85 ? "#15803d" : v >= 50 ? "#1d4ed8" : v >= 20 ? "#d97706" : "#d6d3d1";
+          return `<span title="${esc(o)}: ${v.toFixed(1)}%" style="display:inline-block;width:11px;height:13px;background:${bg};opacity:${0.25 + 0.75 * (v / 100)};border-radius:2px;margin-right:2px;"></span>`;
+        }).join("");
+        return `
+          <tr class="mx-row" data-id="${esc(s.id)}" style="cursor:pointer;">
+            <td><b>${esc(s.model)}</b></td>
+            <td>${harnessPill(s.harness)}</td>
+            <td class="mono">${esc(s.rep)}</td>
+            <td class="num"><b>${s.holdout_elo.toFixed(1)}</b></td>
+            <td class="num">${s.elo_gap != null ? (s.elo_gap >= 0 ? "+" : "") + s.elo_gap.toFixed(1) : "—"}</td>
+            <td class="num">${s.runs_evaluated}/${s.runs_total}</td>
+            <td class="num">${fmtNum(s.param_count)}</td>
+            <td class="num">${s.ms_per_move ?? "—"}</td>
+            <td class="num">${fmtTok(s.tokens_total)}</td>
+            <td class="num">${s.cost_usd > 0 ? "$" + s.cost_usd.toFixed(2) : "$0"}</td>
+            <td class="num">${s.cache_hit_pct != null ? s.cache_hit_pct.toFixed(1) + "%" : "—"}</td>
+            <td class="num">${fmtTok(s.peak_context)}</td>
+            <td>${strip}</td>
+          </tr>
+        `;
+      }).join("")}
+    </tbody>
+  `;
+  tbl.querySelectorAll("th[data-k]").forEach((th) => {
+    th.addEventListener("click", () => {
+      const k = th.dataset.k;
+      if (state.matrixSort.key === k) state.matrixSort.dir *= -1;
+      else state.matrixSort = { key: k, dir: ["model", "harness", "rep"].includes(k) ? 1 : -1 };
+      renderMatrix();
+    });
+  });
+  tbl.querySelectorAll(".mx-row").forEach((tr) => {
+    tr.addEventListener("click", () => { switchMode("inspector"); selectSession(tr.dataset.id, "transcript"); });
+  });
+}
+
+init().catch((err) => {
+  document.getElementById("hdr-count").textContent = "Failed to load: " + err.message;
+});
+</script>
+</body>
+</html>

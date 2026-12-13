@@ -141,6 +141,18 @@ def main() -> None:
     parser.add_argument("--modal-cpu", type=float, default=DEFAULT_MODAL_CPU, help=f"Modal vCPUs (default: {DEFAULT_MODAL_CPU:g})")
     parser.add_argument("--workers", type=int, default=None, help="Concurrent workers per wave (default: 6 for modal, 1 for local)")
     parser.add_argument("--models", nargs="+", default=list(DEFAULT_MODELS), help="Ordered list of models")
+    parser.add_argument(
+        "--jobs",
+        nargs="+",
+        default=None,
+        help="Explicit HARNESS:MODEL job pairs (overrides --harness/--harnesses/--models)",
+    )
+    parser.add_argument(
+        "--repeats",
+        type=int,
+        default=1,
+        help="Number of times to repeat the ordered job list (default: 1)",
+    )
     parser.add_argument("--thinking", default="high", help="Harness thinking level (default: high)")
     parser.add_argument("--outer-seconds", type=float, default=1800.0, help="Outer wall-clock cap per model (s)")
     parser.add_argument("--inner-seconds", type=float, default=180.0, help="Inner hard cap per train.py run (s)")
@@ -152,23 +164,40 @@ def main() -> None:
 
     harnesses = list(args.harnesses) if args.harnesses else [args.harness]
     workers = int(args.workers) if args.workers is not None else (6 if args.backend == "modal" else 1)
-    assert args.models, "At least one model must be specified"
+    assert args.repeats >= 1, "--repeats must be >= 1"
     assert args.outer_seconds > 0 and args.inner_seconds > 0 and args.eval_openings >= 1 and args.max_rounds >= 1
     assert workers >= 1, "--workers must be >= 1"
     if args.backend == "local":
         assert workers == 1, "--workers > 1 is only allowed with --backend modal (local MLX/GPU is serial)"
+
+    base_pairs: list[tuple[str, str]] = []
+    if args.jobs:
+        for spec in args.jobs:
+            h, sep, m = spec.partition(":")
+            assert sep == ":" and h in VALID_HARNESSES and m.strip(), (
+                f"Invalid --jobs entry {spec!r}; expected HARNESS:MODEL with harness in {VALID_HARNESSES}"
+            )
+            base_pairs.append((h, m.strip()))
+    else:
+        assert args.models, "At least one model must be specified"
+        for h in harnesses:
+            for m in args.models:
+                base_pairs.append((h, m))
+
+    harnesses_planned = list(dict.fromkeys(h for h, _ in base_pairs))
+    models_planned = list(dict.fromkeys(m for _, m in base_pairs))
 
     traces_root = REPO_ROOT / "traces"
     traces_root.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
     manifest_path = traces_root / f"sweep_{stamp}_{_safe_tag(args.sweep_tag)}.json"
 
-    jobs: list[tuple[int, str, str]] = []
+    jobs: list[tuple[int, int, str, str]] = []
     job_idx = 0
-    for h in harnesses:
-        for m in args.models:
+    for rep in range(1, int(args.repeats) + 1):
+        for h, m in base_pairs:
             job_idx += 1
-            jobs.append((job_idx, h, m))
+            jobs.append((job_idx, rep, h, m))
 
     waves = [jobs[i : i + workers] for i in range(0, len(jobs), workers)]
 
@@ -177,17 +206,22 @@ def main() -> None:
         "finished_at_utc": None,
         "status": "running",
         "thinking": args.thinking,
-        "harness": harnesses[0],
-        "harnesses_planned": harnesses,
+        "harness": harnesses_planned[0],
+        "harnesses_planned": harnesses_planned,
         "backend": args.backend,
         "modal_gpu": args.modal_gpu if args.backend == "modal" else None,
         "modal_cpu": float(args.modal_cpu) if args.backend == "modal" else None,
         "workers": workers,
+        "repeats": int(args.repeats),
         "outer_seconds": float(args.outer_seconds),
         "inner_seconds": float(args.inner_seconds),
         "eval_openings": int(args.eval_openings),
         "max_rounds": int(args.max_rounds),
-        "models_planned": list(args.models),
+        "models_planned": models_planned,
+        "jobs_planned": [
+            {"job_index": idx, "repeat": rep, "harness": h, "model": m}
+            for idx, rep, h, m in jobs
+        ],
         "results": [],
     }
     _write_manifest(manifest_path, manifest)
@@ -206,9 +240,9 @@ def main() -> None:
     manifest_lock = threading.Lock()
     total_jobs = len(jobs)
 
-    def _run_job(wave_idx: int, idx: int, harness: str, model: str) -> dict:
+    def _run_job(wave_idx: int, idx: int, rep: int, harness: str, model: str) -> dict:
         print(
-            f"\n[wave {wave_idx}/{len(waves)} | {idx}/{total_jobs}] Starting {harness} / {model} "
+            f"\n[wave {wave_idx}/{len(waves)} | r{rep} | {idx}/{total_jobs}] Starting {harness} / {model} "
             f"(backend={args.backend}, thinking={args.thinking}, outer={args.outer_seconds:.0f}s, inner={args.inner_seconds:.0f}s)...",
             flush=True,
         )
@@ -256,6 +290,7 @@ def main() -> None:
         entry["harness"] = harness
         entry["backend"] = args.backend
         entry["wave"] = wave_idx
+        entry["repeat"] = rep
         entry["job_index"] = idx
 
         with manifest_lock:
@@ -264,7 +299,7 @@ def main() -> None:
             _write_manifest(manifest_path, manifest)
 
         print(
-            f"[wave {wave_idx}/{len(waves)} | {idx}/{total_jobs}] Finished {harness} / {model}: "
+            f"[wave {wave_idx}/{len(waves)} | r{rep} | {idx}/{total_jobs}] Finished {harness} / {model}: "
             f"trace={entry['trace_name']} verified_elo={entry['verified_elo']} runs={entry['runs_count']} "
             f"audit={entry['audit_passed']} stop={entry['stop_reason']}",
             flush=True,
@@ -278,11 +313,11 @@ def main() -> None:
         )
         wave_entries: list[dict] = []
         if workers == 1 or len(wave_jobs) == 1:
-            for idx, harness, model in wave_jobs:
-                wave_entries.append(_run_job(wave_idx, idx, harness, model))
+            for idx, rep, harness, model in wave_jobs:
+                wave_entries.append(_run_job(wave_idx, idx, rep, harness, model))
         else:
             with ThreadPoolExecutor(max_workers=min(workers, len(wave_jobs))) as pool:
-                futs = [pool.submit(_run_job, wave_idx, idx, harness, model) for idx, harness, model in wave_jobs]
+                futs = [pool.submit(_run_job, wave_idx, idx, rep, harness, model) for idx, rep, harness, model in wave_jobs]
                 for fut in as_completed(futs):
                     wave_entries.append(fut.result())
         wave_entries.sort(key=lambda r: int(r.get("job_index") or 0))

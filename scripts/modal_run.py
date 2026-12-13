@@ -108,7 +108,10 @@ def _push_files(
             f"mkdir -p {shlex.quote(remote_root)} && tar -xf - -C {shlex.quote(remote_root)}",
             text=False,
         )
-    proc.stdin.write(payload)
+    chunk_size = 262144
+    for off in range(0, len(payload), chunk_size):
+        proc.stdin.write(payload[off : off + chunk_size])
+        proc.stdin.drain()
     proc.stdin.write_eof()
     proc.stdin.drain()
     out_bytes = proc.stdout.read()
@@ -320,13 +323,16 @@ def terminate_sandbox(sandbox_id: str | None) -> None:
 
 
 def run_independent_eval_remote(
-    sandbox_id: str,
+    sandbox_id: str | None,
     *,
     best_run: dict,
     worktree: Path,
     eval_openings: int,
     out_path: Path,
     log_path: Path | None = None,
+    gpu: str = DEFAULT_MODAL_GPU,
+    cpu: float = DEFAULT_MODAL_CPU,
+    repo_root: Path | None = None,
 ) -> dict | None:
     """Evaluate a checkpoint on holdout openings inside the locked Modal sandbox."""
     if not best_run.get("has_weights") or not best_run.get("has_config"):
@@ -344,67 +350,92 @@ def run_independent_eval_remote(
         model_source = "worktree_fallback"
         model_path = worktree / "model.py"
 
-    sb = modal.Sandbox.from_id(sandbox_id)
     remote_dir = "/tmp/ind_eval"
-    _push_files(
-        sb,
-        {
-            "model.py": model_path,
-            "config.json": config_path,
-            "weights.safetensors": weights_path,
-        },
-        remote_root=remote_dir,
-    )
-
     dest_log = log_path or out_path.with_suffix(".log")
-    cmd = [
-        "python",
-        "-P",
-        "-u",
-        "/workspace/eval.py",
-        "--config",
-        f"{remote_dir}/config.json",
-        "--weights",
-        f"{remote_dir}/weights.safetensors",
-        "--openings",
-        str(int(eval_openings)),
-        "--opening-split",
-        "holdout",
-        "--out",
-        f"{remote_dir}/independent_eval.json",
-    ]
-    rc, _ = _exec_streaming(
-        sb,
-        cmd,
-        log_path=dest_log,
-        timeout_s=900,
-        env={"PYTHONPATH": f"{remote_dir}:/workspace", "PYTHONSAFEPATH": "1", "CHESS_AR_ALLOW_HOLDOUT": "1"},
-        workdir="/workspace",
+
+    def _exec_ind_eval(sb: modal.Sandbox) -> dict | None:
+        _push_files(
+            sb,
+            {
+                "model.py": model_path,
+                "config.json": config_path,
+                "weights.safetensors": weights_path,
+            },
+            remote_root=remote_dir,
+        )
+
+        cmd = [
+            "python",
+            "-P",
+            "-u",
+            "/workspace/eval.py",
+            "--config",
+            f"{remote_dir}/config.json",
+            "--weights",
+            f"{remote_dir}/weights.safetensors",
+            "--openings",
+            str(int(eval_openings)),
+            "--opening-split",
+            "holdout",
+            "--out",
+            f"{remote_dir}/independent_eval.json",
+        ]
+        rc, _ = _exec_streaming(
+            sb,
+            cmd,
+            log_path=dest_log,
+            timeout_s=900,
+            env={"PYTHONPATH": f"{remote_dir}:/workspace", "PYTHONSAFEPATH": "1", "CHESS_AR_ALLOW_HOLDOUT": "1"},
+            workdir="/workspace",
+        )
+        if rc != 0:
+            raise RuntimeError(f"Remote independent eval failed with rc={rc}; see {dest_log}")
+
+        with tempfile.TemporaryDirectory(dir=os.environ.get("CHESS_AR_TMPDIR") or None) as tmp:
+            tmp_path = Path(tmp)
+            _pull_path(sb, "independent_eval.json", tmp_path, remote_root=remote_dir, check=True)
+            pulled = tmp_path / "independent_eval.json"
+            if not pulled.is_file():
+                return None
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(pulled, out_path)
+
+        ev = json.loads(out_path.read_text(encoding="utf-8"))
+        return {
+            "run_id": best_run["run_id"],
+            "model_source": model_source,
+            "opening_split": "holdout",
+            "elo": ev.get("elo"),
+            "elo_se": ev.get("elo_se"),
+            "elo_ci95": ev.get("elo_ci95"),
+            "headline_score": ev.get("headline_score"),
+            "param_count": ev.get("param_count"),
+            "path": str(out_path),
+        }
+
+    if sandbox_id:
+        try:
+            sb = modal.Sandbox.from_id(sandbox_id)
+            return _exec_ind_eval(sb)
+        except Exception as exc:
+            msg = str(exc).lower()
+            dead_markers = ("idle timeout", "finished", "terminated", "not found", "expired", "closed")
+            if not any(m in msg for m in dead_markers):
+                raise
+
+    info = create_session_sandbox(
+        repo_root=repo_root or worktree,
+        gpu=gpu,
+        cpu=float(cpu),
+        timeout_s=1200,
+        idle_timeout_s=300,
+        tags={"mode": "ind_eval_fallback"},
     )
-    if rc != 0:
-        raise RuntimeError(f"Remote independent eval failed with rc={rc}; see {dest_log}")
-
-    with tempfile.TemporaryDirectory(dir=os.environ.get("CHESS_AR_TMPDIR") or None) as tmp:
-        tmp_path = Path(tmp)
-        _pull_path(sb, "independent_eval.json", tmp_path, remote_root=remote_dir, check=True)
-        pulled = tmp_path / "independent_eval.json"
-        if not pulled.is_file():
-            return None
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(pulled, out_path)
-
-    ev = json.loads(out_path.read_text(encoding="utf-8"))
-    return {
-        "run_id": best_run["run_id"],
-        "model_source": model_source,
-        "opening_split": "holdout",
-        "elo": ev.get("elo"),
-        "elo_se": ev.get("elo_se"),
-        "elo_ci95": ev.get("elo_ci95"),
-        "headline_score": ev.get("headline_score"),
-        "param_count": ev.get("param_count"),
-        "path": str(out_path),
-    }
+    ephemeral_sid = info["sandbox_id"]
+    try:
+        return _exec_ind_eval(modal.Sandbox.from_id(ephemeral_sid))
+    finally:
+        terminate_sandbox(ephemeral_sid)
 
 
 def _resolve_worktree() -> Path:

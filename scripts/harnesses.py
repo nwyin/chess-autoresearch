@@ -13,7 +13,7 @@ import subprocess
 import sys
 import threading
 
-VALID_HARNESSES = ("freehand", "pi", "codex", "claude")
+VALID_HARNESSES = ("freehand", "pi", "codex", "claude", "agy")
 DEFAULT_HARNESS = "freehand"
 
 _FREEHAND_READONLY_REL = (
@@ -73,10 +73,31 @@ def _resolve_freehand_cmd() -> list[str]:
     return [bun, "run", str(cli_ts)]
 
 
+def _resolve_agy_cmd() -> list[str]:
+    override = os.environ.get("AGY_BIN")
+    if override:
+        resolved = shutil.which(override) or (override if Path(override).is_file() else None)
+        assert resolved, f"AGY_BIN={override!r} not executable or not found"
+        return [resolved]
+    found = shutil.which("agy")
+    if found:
+        return [found]
+    for candidate in (
+        Path.home() / ".local" / "bin" / "agy",
+        Path.home() / ".antigravity" / "bin" / "agy",
+        Path.home() / ".gemini" / "antigravity-cli" / "bin" / "agy",
+    ):
+        if candidate.is_file():
+            return [str(candidate)]
+    raise AssertionError("agy executable missing from PATH and ~/.local/bin/agy")
+
+
 def check_harness_binary(harness: str) -> str:
     _validate(harness)
     if harness == "freehand":
         return _resolve_freehand_cmd()[0]
+    if harness == "agy":
+        return _resolve_agy_cmd()[0]
     path = shutil.which(harness)
     assert path, f"{harness} executable missing from PATH"
     return path
@@ -169,6 +190,35 @@ def build_round_command(harness, *, model, thinking, worktree, instructions_path
         else:
             cmd.extend(["-b", "local"])
         return cmd, prompt.encode("utf-8")
+
+    if harness == "agy":
+        agy_model = model.removeprefix("agy/").removeprefix("antigravity/")
+        body = prompt
+        if first:
+            body = (
+                "You are a subagent. Don't run memo.\n\n"
+                + Path(instructions_path).read_text(encoding="utf-8")
+                + "\n\n"
+                + prompt
+            )
+        cmd = [
+            *_resolve_agy_cmd(),
+            "-p",
+            body,
+            "--output-format",
+            "stream-json",
+            "--disable-slash-commands",
+            "--dangerously-skip-permissions",
+            "--model",
+            agy_model,
+        ]
+        if thinking and thinking != "off":
+            cmd.extend(["--effort", thinking])
+        if not first and session_ref:
+            cmd.extend(["--conversation", session_ref])
+        if timeout_s is not None:
+            cmd.extend(["--print-timeout", f"{max(5, int(timeout_s))}s"])
+        return cmd, None
 
     codex_model = model.removeprefix("openai-codex/")
     body = prompt
@@ -351,8 +401,13 @@ class _Trace:
         self.consume = getattr(self, "_" + harness)
         self.freehand_counts = {}
         self.codex_counts = {}
+        self.agy_counts = {}
         self.freehand_assistant_usage = False
         self.claude_assistant_usage = False
+        self.agy_step_usage = False
+        self._agy_seen_tools: set[tuple[int, int]] = set()
+        self._agy_seen_responses: set[tuple[int, int]] = set()
+        self._agy_seen_usage: set[tuple[int, int]] = set()
         self.files = {}
 
     def _record_cache_turn(self, *, uncached_in: int, cache_read: int, cache_write: int,
@@ -443,7 +498,7 @@ class _Trace:
         if stamp is None:
             stamp = ev.get("ts")
         self.data["last_event_epoch"] = _parse_epoch(stamp, mtime)
-        self.consume(ev, ev.get("type"))
+        self.consume(ev, ev.get("event") if ev.get("type") is None else ev.get("type"))
 
     def _pi(self, ev, kind):
         msg = ev.get("message") or {}
@@ -638,12 +693,102 @@ class _Trace:
                 )
                 self.record(deltas)
 
+    @staticmethod
+    def _agy_usage_counts(raw: dict) -> dict:
+        counts = _tokens(raw, "cache_read_tokens", "cache_write_tokens", separate_cache=True)
+        counts["reasoning"] = int(raw.get("thinking_tokens") or raw.get("reasoning_output_tokens") or 0)
+        counts["cost_total"] = float(raw.get("cost_usd") or 0.0)
+        return counts
+
+    def _agy(self, ev, kind):
+        ev_kind = ev.get("event") or kind
+        round_num = self.data["rounds"]
+        if ev_kind == "init":
+            init_payload = ev.get("init") if isinstance(ev.get("init"), dict) else {}
+            conv_id = ev.get("conversation_id") or init_payload.get("conversation_id")
+            if conv_id:
+                self.data["session_ref"] = conv_id
+            return
+        if ev_kind == "step_update":
+            su = ev.get("step_update")
+            if not isinstance(su, dict):
+                return
+            conv_id = su.get("conversation_id")
+            if conv_id:
+                self.data["session_ref"] = conv_id
+            step_type = su.get("step_type")
+            state = su.get("state")
+            step_idx = su.get("step_index")
+            step_key = (round_num, int(step_idx)) if isinstance(step_idx, int) else None
+
+            if step_type == "tool":
+                ti = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
+                name = su.get("tool_name") or ti.get("name") or "unknown"
+                params = ti.get("parameters") if isinstance(ti.get("parameters"), dict) else {}
+                cmd_preview = str(params.get("CommandLine") or params.get("command") or "").strip().splitlines()
+                preview = cmd_preview[0][:80] if cmd_preview else ""
+                self.data["current_activity"] = f"{name}: {preview}" if preview else name
+                if state == "DONE":
+                    if step_key is None or step_key not in self._agy_seen_tools:
+                        self.tool(name)
+                        if step_key is not None:
+                            self._agy_seen_tools.add(step_key)
+                    if ti.get("error"):
+                        self.data["errors"].append(_error_text(ti["error"]))
+                    self.data["current_activity"] = "thinking"
+            elif step_type == "agent_response" and state == "DONE":
+                if step_key is None or step_key not in self._agy_seen_responses:
+                    self.data["assistant_turns"] += 1
+                    if step_key is not None:
+                        self._agy_seen_responses.add(step_key)
+                self.data["current_activity"] = "assistant"
+
+            raw = su.get("usage")
+            if state == "DONE" and isinstance(raw, dict):
+                if step_key is not None and step_key in self._agy_seen_usage:
+                    return
+                if step_key is not None:
+                    self._agy_seen_usage.add(step_key)
+                counts = self._agy_usage_counts(raw)
+                if step_type != "checkpoint":
+                    self._record_cache_turn(
+                        uncached_in=counts["input"],
+                        cache_read=counts["cacheRead"],
+                        cache_write=counts["cacheWrite"],
+                        output=counts["output"],
+                        cost_usd=counts["cost_total"],
+                    )
+                self.record(counts)
+                self.agy_step_usage = True
+            return
+        if ev_kind == "result":
+            res = ev.get("result") if isinstance(ev.get("result"), dict) else ev
+            conv_id = res.get("conversation_id") or ev.get("conversation_id")
+            if conv_id:
+                self.data["session_ref"] = conv_id
+            self.data["current_activity"] = "idle"
+            status = res.get("status")
+            if (status and status != "SUCCESS") or res.get("error"):
+                self.data["errors"].append(_error_text(res.get("error") or status))
+            if not self.agy_step_usage and isinstance(res.get("usage"), dict):
+                counts = self._agy_usage_counts(res["usage"])
+                deltas = self._apply_highwater_delta(self.agy_counts, counts)
+                self._record_cache_turn(
+                    uncached_in=int(deltas.get("input") or 0),
+                    cache_read=int(deltas.get("cacheRead") or 0),
+                    cache_write=int(deltas.get("cacheWrite") or 0),
+                    output=int(deltas.get("output") or 0),
+                    cost_usd=float(deltas.get("cost_total") or 0.0),
+                )
+                self.record(deltas)
+
     def read(self, path, stat):
         new = path not in self.files
         if new:
             self.data["rounds"] += 1
             self.claude_assistant_usage = False
             self.freehand_assistant_usage = False
+            self.agy_step_usage = False
         offset = 0 if new else self.files[path][1]
         with path.open("rb") as stream:
             stream.seek(offset)
@@ -890,6 +1035,10 @@ def export_transcript(harness, *, trace_dir, pi_sessions_dir, event_files, sessi
                      f'<h1>{html.escape(harness)} transcript</h1>')
         for path in sorted(set(paths), key=_round_key):
             output.write(f'<section><h2>{html.escape(path.stem)}</h2>')
+            if harness == "agy":
+                _write_agy_round_html(path, output)
+                output.write('</section>')
+                continue
             with path.open("rb") as stream:
                 for line in stream:
                     try:
@@ -933,3 +1082,90 @@ def export_transcript(harness, *, trace_dir, pi_sessions_dir, event_files, sessi
             output.write('</section>')
         output.write('</html>')
     return out_html.is_file()
+
+
+def _truncate_output(text: str, limit: int = 8000) -> str:
+    if len(text) <= limit:
+        return text
+    return text[:4000] + "\n... [truncated; see Event details] ...\n" + text[-2000:]
+
+
+def _write_agy_round_html(path: Path, output) -> None:
+    response_chunks: dict[int, list[str]] = {}
+    response_events: dict[int, dict] = {}
+    tool_done: set[int] = set()
+    raw_events: list[dict] = []
+    with path.open("rb") as stream:
+        for line in stream:
+            try:
+                ev = json.loads(line)
+            except (ValueError, UnicodeError):
+                continue
+            if isinstance(ev, dict):
+                raw_events.append(ev)
+                if ev.get("event") == "step_update":
+                    su = ev.get("step_update")
+                    if isinstance(su, dict):
+                        idx = su.get("step_index")
+                        stype = su.get("step_type")
+                        if isinstance(idx, int) and stype == "agent_response":
+                            if su.get("text_delta"):
+                                response_chunks.setdefault(idx, []).append(str(su["text_delta"]))
+                            if su.get("state") == "DONE":
+                                response_events[idx] = ev
+                        elif isinstance(idx, int) and stype == "tool" and su.get("state") == "DONE":
+                            tool_done.add(idx)
+
+    emitted_responses: set[int] = set()
+    for ev in raw_events:
+        kind = ev.get("event") or ev.get("type") or "event"
+        if kind == "step_update":
+            su = ev.get("step_update")
+            if not isinstance(su, dict):
+                continue
+            idx = su.get("step_index")
+            stype = su.get("step_type")
+            state = su.get("state")
+            if stype == "user_input":
+                continue
+            if stype == "agent_response":
+                if state != "DONE" and idx in response_events:
+                    continue
+                if isinstance(idx, int):
+                    if idx in emitted_responses:
+                        continue
+                    emitted_responses.add(idx)
+                    content = "".join(response_chunks.get(idx, [])) or None
+                else:
+                    content = su.get("text_delta")
+                label = "assistant"
+            elif stype == "tool":
+                if state != "DONE" and isinstance(idx, int) and idx in tool_done:
+                    continue
+                ti = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
+                tname = su.get("tool_name") or ti.get("name") or "tool"
+                params = ti.get("parameters") if isinstance(ti.get("parameters"), dict) else {}
+                label = f"tool: {tname}"
+                parts = []
+                if params:
+                    parts.append(json.dumps(params, ensure_ascii=False))
+                if ti.get("output"):
+                    parts.append(_truncate_output(str(ti["output"])))
+                if ti.get("error"):
+                    parts.append(f"ERROR: {_error_text(ti['error'])}")
+                content = "\n".join(parts) if parts else None
+            else:
+                label = str(stype or "step_update")
+                content = None
+        elif kind == "result":
+            res = ev.get("result") if isinstance(ev.get("result"), dict) else ev
+            label = f"result ({res.get('status', 'UNKNOWN')})"
+            content = res.get("error") or res.get("response")
+        else:
+            label = str(kind)
+            content = None
+        raw = html.escape(json.dumps(ev, indent=2, ensure_ascii=False))
+        output.write(f'<article><strong>{html.escape(str(label))}</strong>')
+        if content:
+            output.write(f'<pre>{html.escape(str(content))}</pre>')
+        output.write(f'<details><summary>Event details</summary><pre>{raw}</pre></details></article>')

@@ -9,10 +9,11 @@ THINKING ?= high
 OUTER_SECONDS ?= 1800
 INNER_SECONDS ?= 180
 DASHBOARD_PORT ?= 8765
+BROWSE_PORT ?= 8766
 HF_REPO ?= t14n/chess-autoresearch-traces
 SETUP_TAG ?= 2h-selfplay-v1
 
-.PHONY: build calibrate verify train eval autoresearch sweep sweep-modal modal-image modal-ls modal-cleanup dashboard archive-hf
+.PHONY: build calibrate verify train eval autoresearch sweep sweep-modal modal-image modal-ls modal-cleanup dashboard browse archive-hf
 
 build:
 	uv run python engine/build.py
@@ -49,6 +50,9 @@ modal-cleanup:
 
 dashboard: build
 	uv run python scripts/dashboard.py --port $(DASHBOARD_PORT)
+
+browse:
+	uv run python scripts/browse_30m3m.py --port $(BROWSE_PORT)
 
 archive-hf:
 	uv run python scripts/archive_hf.py --repo $(HF_REPO) --setup-tag $(SETUP_TAG)

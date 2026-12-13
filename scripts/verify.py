@@ -327,6 +327,48 @@ def verify_elo_ladder() -> None:
         check=False,
     )
     assert fh_chk.returncode == 0, f"freehand harness check failed: {fh_chk.stderr}"
+    agy_chk = subprocess.run(
+        [
+            "uv",
+            "run",
+            "python",
+            "-c",
+            "import json, tempfile, sys; from pathlib import Path; sys.path.insert(0, 'scripts'); "
+            "import harnesses as h; assert 'agy' in h.VALID_HARNESSES; h.check_harness_binary('agy'); "
+            "td = Path(tempfile.mkdtemp()); inst = td / 'instructions.md'; inst.write_text('INST'); "
+            "c1, s1 = h.build_round_command('agy', model='agy/gemini-4-neon-high', thinking='high', "
+            "worktree=td, instructions_path=inst, prompt='P1', round_idx=1, session_uuid='u1', "
+            "session_ref=None, pi_sessions_dir=td, guard_path=None, timeout_s=60); "
+            "assert s1 is None and '--model' in c1 and 'gemini-4-neon-high' in c1[c1.index('--model')+1] "
+            "and '--effort' in c1 and 'Don\\'t run memo.' in c1[c1.index('-p')+1] and '--conversation' not in c1; "
+            "c2, _ = h.build_round_command('agy', model='gemini-4-neon-high', thinking='high', "
+            "worktree=td, instructions_path=inst, prompt='P2', round_idx=2, session_uuid='u1', "
+            "session_ref='conv-123', pi_sessions_dir=td, guard_path=None, timeout_s=60); "
+            "assert '--conversation' in c2 and c2[c2.index('--conversation')+1] == 'conv-123'; "
+            "p = td / 'events_round_01.jsonl'; "
+            "p.write_text('\\n'.join(["
+            "json.dumps({'event':'init','conversation_id':'conv-123','init':{'cwd':str(td)}}),"
+            "json.dumps({'event':'step_update','step_update':{'conversation_id':'conv-123','step_index':1,'state':'ACTIVE','step_type':'tool','tool_name':'run_command','tool_info':{'name':'run_command','parameters':{'CommandLine':'echo hi'}}}}),"
+            "json.dumps({'event':'step_update','step_update':{'conversation_id':'conv-123','step_index':1,'state':'DONE','step_type':'tool','tool_name':'run_command','tool_info':{'name':'run_command','parameters':{'CommandLine':'echo hi'},'output':'hi'}}}),"
+            "json.dumps({'event':'step_update','step_update':{'conversation_id':'conv-123','step_index':2,'state':'ACTIVE','step_type':'agent_response','text_delta':'DO'}}),"
+            "json.dumps({'event':'step_update','step_update':{'conversation_id':'conv-123','step_index':2,'state':'DONE','step_type':'agent_response','text_delta':'NE','usage':{'input_tokens':100,'output_tokens':20,'thinking_tokens':5,'cache_read_tokens':300,'total_tokens':120}}}),"
+            "json.dumps({'event':'step_update','step_update':{'conversation_id':'conv-123','step_index':3,'state':'DONE','step_type':'checkpoint','usage':{'input_tokens':10,'output_tokens':5,'thinking_tokens':0,'cache_read_tokens':0,'total_tokens':15}}}),"
+            "json.dumps({'event':'result','result':{'conversation_id':'conv-123','status':'SUCCESS','response':'DONE','usage':{'input_tokens':110,'output_tokens':25,'thinking_tokens':5,'cache_read_tokens':300,'total_tokens':135}}}),"
+            "]) + '\\n'); "
+            "st = h.parse_harness_events([p], 'agy'); "
+            "assert st['session_ref']=='conv-123' and st['assistant_turns']==1 and st['total_tool_calls']==1 "
+            "and st['usage']['input']==110 and st['usage']['output']==25 and st['usage']['cacheRead']==300 "
+            "and st['usage']['reasoning']==5 and st['usage']['totalTokens']==435 and st['cache_summary']['llm_calls']==1; "
+            "out_html = td / 'transcript.html'; "
+            "assert h.export_transcript('agy', trace_dir=td, pi_sessions_dir=td, event_files=[p], session_ref='conv-123', out_html=out_html); "
+            "assert 'DONE' in out_html.read_text()",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert agy_chk.returncode == 0, f"agy harness check failed: {agy_chk.stderr}"
     print("[PASS] 900s hard cap, self-play-only, opening-split, freehand/harness, dashboard, and HF CLI checks")
 
 
