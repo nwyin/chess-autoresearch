@@ -512,6 +512,12 @@ def main() -> None:
     round_env["TEMP"] = str(session_tmp)
     round_env["CHESS_AR_TMPDIR"] = str(session_tmp)
 
+    codex_home: Path | None = None
+    if args.harness == "codex" and args.model.startswith("deepseek/"):
+        codex_home = session_tmp / "codex_home"
+        codex_home.mkdir(parents=True, exist_ok=True)
+        round_env["CODEX_HOME"] = str(codex_home)
+
     t_start = time.monotonic()
     deadline = t_start + float(args.outer_seconds)
     min_round_s = min(60.0, max(5.0, float(args.outer_seconds) * 0.15))
@@ -613,7 +619,7 @@ def main() -> None:
             parsed = parse_harness_events(event_files, harness=args.harness)
             session_ref = parsed.get("session_ref") or session_ref
             if args.harness == "codex" and session_ref:
-                sync_codex_rollout(session_ref, pi_sessions_dir)
+                sync_codex_rollout(session_ref, pi_sessions_dir, codex_home=codex_home)
             if rc == 124:
                 timed_out = True
             r_dt = time.monotonic() - r_t0
@@ -677,7 +683,7 @@ def main() -> None:
 
         verified_elo, verified_elo_ci95 = compute_verified_result(audit, ind_eval)
         if args.harness == "codex" and session_ref:
-            sync_codex_rollout(session_ref, pi_sessions_dir)
+            sync_codex_rollout(session_ref, pi_sessions_dir, codex_home=codex_home)
         pi_stats = parse_harness_events(event_files, harness=args.harness)
         session_ref = pi_stats.get("session_ref") or session_ref
 

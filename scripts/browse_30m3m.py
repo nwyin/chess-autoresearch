@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local post-hoc transcript, artifact, run, and diff browser for the 45 primary 30/3 runs."""
+"""Local post-hoc transcript, artifact, run, and diff browser for the 51 primary 30/3 runs."""
 
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ PRIMARY_MANIFESTS: tuple[tuple[str, str, str], ...] = (
     ("gpt6", "r3", "sweep_20261213_025045_222562_modal_30m3m_astra63_r3.json"),
     ("gem4", "r12", "sweep_20261210_134042_776903_modal_30m3m_gemini_k2.json"),
     ("gem4", "r2", "sweep_20261210_143314_778737_modal_30m3m_gemini_k2_agy_r2_redo.json"),
+    ("deepseek", "r12", "sweep_20261214_182555_888465_modal_30m3m_deepseek_v41_flash_1214_k2.json"),
 )
 
 OMITTED_SESSIONS: frozenset[str] = frozenset(
@@ -708,7 +709,7 @@ def _load_session_runs(td: Path, sm: dict[str, Any], best_run_id: str | None, st
 
 
 class SessionIndex:
-    """In-memory index of the 45 primary hardened 30/3 Modal L4 runs."""
+    """In-memory index of the 51 primary hardened 30/3 Modal L4 runs."""
 
     def __init__(self) -> None:
         self.sessions: list[dict[str, Any]] = []
@@ -735,7 +736,7 @@ class SessionIndex:
                 assert td.is_dir(), f"Missing trace dir {td}"
                 raw_items.append((family, rep_hint, res["harness"], res["model"], td))
 
-        assert len(raw_items) == 45, f"Expected 45 primary sessions, got {len(raw_items)}"
+        assert len(raw_items) == 51, f"Expected 51 primary sessions, got {len(raw_items)}"
 
         for family, rep_hint, harness, raw_model, td in raw_items:
             model = _short_model(raw_model)
@@ -1101,7 +1102,7 @@ class BrowserHandler(BaseHTTPRequestHandler):
 
 def main() -> None:
     global INDEX
-    parser = argparse.ArgumentParser(description="Post-hoc browser for the 45 primary 30/3 chess-autoresearch traces")
+    parser = argparse.ArgumentParser(description="Post-hoc browser for the 51 primary 30/3 chess-autoresearch traces")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8766, help="Bind port (default: 8766)")
     parser.add_argument("--open", action="store_true", help="Open browser automatically")
@@ -1110,7 +1111,7 @@ def main() -> None:
 
     assert 1 <= args.port <= 65535, f"Invalid port: {args.port}"
     BrowserHandler.verbose_logs = args.verbose
-    print("Indexing 45 primary 30/3 traces...", flush=True)
+    print("Indexing 51 primary 30/3 traces...", flush=True)
     INDEX = SessionIndex()
     print(f"Indexed {len(INDEX.sessions)} sessions.", flush=True)
 

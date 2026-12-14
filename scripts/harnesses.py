@@ -220,7 +220,12 @@ def build_round_command(harness, *, model, thinking, worktree, instructions_path
             cmd.extend(["--print-timeout", f"{max(5, int(timeout_s))}s"])
         return cmd, None
 
-    codex_model = model.removeprefix("openai-codex/")
+    is_deepseek = model.startswith("deepseek/")
+    codex_model = model.removeprefix("openai-codex/").removeprefix("deepseek/")
+    if is_deepseek:
+        assert os.environ.get("DEEPSEEK_API_KEY"), (
+            "DEEPSEEK_API_KEY must be set in the environment when running codex with deepseek/* models"
+        )
     body = prompt
     if first:
         body = (
@@ -233,6 +238,16 @@ def build_round_command(harness, *, model, thinking, worktree, instructions_path
     if not first:
         cmd.append("resume")
     cmd.extend(["--json", "--ignore-user-config", "--dangerously-bypass-approvals-and-sandbox"])
+    if is_deepseek:
+        cmd.extend([
+            "-c", 'model_provider="deepseek"',
+            "-c", 'model_providers.deepseek.name="DeepSeek"',
+            "-c", 'model_providers.deepseek.base_url="https://api.deepseek.com/v1"',
+            "-c", 'model_providers.deepseek.env_key="DEEPSEEK_API_KEY"',
+            "-c", 'model_providers.deepseek.wire_api="responses"',
+            "-c", "model_context_window=1048576",
+            "-c", "model_auto_compact_token_limit=900000",
+        ])
     if thinking and thinking != "off":
         cmd.extend(["-c", f'model_reasoning_effort="{thinking}"'])
     cmd.extend(["-m", codex_model])
@@ -280,10 +295,15 @@ def find_codex_rollout(session_ref: str | None, pi_sessions_dir: Path | None = N
     return max(set(candidates), key=lambda p: (p.stat().st_size, p.stat().st_mtime))
 
 
-def sync_codex_rollout(session_ref: str | None, pi_sessions_dir: Path) -> Path | None:
+def sync_codex_rollout(
+    session_ref: str | None,
+    pi_sessions_dir: Path,
+    *,
+    codex_home: Path | None = None,
+) -> Path | None:
     if not session_ref:
         return None
-    sessions_root = _codex_home() / "sessions"
+    sessions_root = (codex_home or _codex_home()) / "sessions"
     if not sessions_root.is_dir():
         return None
     matches = [p for p in sessions_root.rglob(f"*{session_ref}*.jsonl") if p.is_file()]
