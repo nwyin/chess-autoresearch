@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chess Autoresearch · 30/3 Interactive Trajectory Viewer</title>
+  <meta name="description" content="Interactive trajectory explorer for the 51 hardened 30/3 Modal L4 chess-autoresearch runs across 8 models (GPT-6, Gemini 4, DeepSeek-V4.1-Flash-1214) and freehand, pi, codex, and agy: compare Elo/token/cost frontiers, inspect prompt-cache timelines, and drill into per-run training curves and 9-rung gauntlet results.">
+  <link rel="preload" href="./compare.json" as="fetch" crossorigin>
+  <link rel="stylesheet" href="./dashboard.css">
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: #f6f6f3;
+      color: #151513;
+    }
+    body {
+      padding: 16px 20px 0;
+    }
+    @media (prefers-color-scheme: dark) {
+      html, body {
+        background: #0b0b0a;
+        color: #f0f0ec;
+      }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <div class="chess-ar-app">
+    <div class="ar-header">
+      <div class="brand">
+        <h1>chess-autoresearch · 30/3 L4</h1>
+        <span id="status-pill" class="pill done"><span class="dot-pulse"></span><span id="status-text">LOADING</span></span>
+        <span id="model-meta" class="card-meta"></span>
+      </div>
+      <div class="controls">
+        <div class="axis-switch" role="group" aria-label="Dashboard view">
+          <button type="button" data-view="compare" aria-pressed="true">Compare All</button>
+          <button type="button" data-view="session" aria-pressed="false">Session</button>
+        </div>
+        <select id="session-select" aria-label="Select research session" style="display:none;"></select>
+        <a id="transcript-link" class="btn-link" href="#" target="_blank" rel="noopener" style="display:none;">Transcript ↗</a>
+        <a class="btn-link" href="https://nwyin.com/chess-autoresearch-harnesses" target="_blank" rel="noopener">Writeup ↗</a>
+        <a class="btn-link" href="https://huggingface.co/datasets/t14n/chess-autoresearch-30m3m" target="_blank" rel="noopener">Dataset ↗</a>
+      </div>
+    </div>
+
+    <div id="compare-view">
+      <section class="kpi-grid-4">
+        <div class="card">
+          <div class="kpi-label">Top Verified Elo</div>
+          <div id="cmp-kpi-best" class="kpi-value">—</div>
+          <div id="cmp-kpi-best-sub" class="kpi-sub">loading sessions…</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Trajectories</div>
+          <div id="cmp-kpi-count" class="kpi-value">0</div>
+          <div id="cmp-kpi-count-sub" class="kpi-sub">0 harnesses</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Total Runs</div>
+          <div id="cmp-kpi-runs" class="kpi-value">0</div>
+          <div id="cmp-kpi-runs-sub" class="kpi-sub">0 evaluated</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Total Spend &amp; Tokens</div>
+          <div id="cmp-kpi-cost" class="kpi-value">—</div>
+          <div id="cmp-kpi-cost-sub" class="kpi-sub">0 tokens</div>
+        </div>
+      </section>
+
+      <section class="card chart-card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title" id="compare-chart-title">All Trajectories · Wall Clock vs. Elo</h2>
+            <div id="compare-chart-sub" class="card-meta">Click legend chips to toggle sessions · hover to spotlight · click point or row to inspect session</div>
+          </div>
+          <div class="compare-toolbar">
+            <div id="compare-family-switch" class="axis-switch" role="group" aria-label="Filter by model family" style="display:none;"></div>
+            <div id="compare-harness-switch" class="axis-switch" role="group" aria-label="Filter by harness" style="display:none;"></div>
+            <div class="axis-switch" role="group" aria-label="Compare chart X-axis">
+              <button type="button" data-xaxis="wall" aria-pressed="true">Wall Clock</button>
+              <button type="button" data-xaxis="tokens" aria-pressed="false">Tokens</button>
+              <button type="button" data-xaxis="cost" aria-pressed="false">Cost ($)</button>
+            </div>
+            <div class="axis-switch" role="group" aria-label="Curve mode">
+              <button type="button" data-curve-mode="frontier" aria-pressed="true">Frontier</button>
+              <button type="button" data-curve-mode="runs" aria-pressed="false">All Runs</button>
+            </div>
+          </div>
+        </div>
+        <div id="compare-legend" class="series-legend"></div>
+        <div class="chart-wrap" id="compare-chart-wrap">
+          <svg id="compare-chart" class="main-chart" viewBox="0 0 880 390" role="img" aria-label="Multi-trajectory Elo comparison chart"></svg>
+          <div id="compare-tooltip" class="tooltip"></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2 class="card-title">Trajectories Scoreboard</h2>
+          <span id="compare-table-meta" class="card-meta">ranked by verified Elo (audit PASS + holdout eval) · click row to open session</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Model / Session</th>
+                <th>Harness</th>
+                <th>Audit</th>
+                <th>Verified Elo (95% CI)</th>
+                <th>Best Search</th>
+                <th>Runs</th>
+                <th>Params</th>
+                <th>Wall</th>
+                <th>Tokens</th>
+                <th>Cache Hit</th>
+                <th>Cost</th>
+                <th>Transcript</th>
+              </tr>
+            </thead>
+            <tbody id="compare-tbody">
+              <tr><td colspan="12" class="empty-msg">Loading trajectories…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <div id="session-view" style="display:none;">
+      <section class="kpi-grid">
+        <div class="card">
+          <div class="kpi-label">Best Elo</div>
+          <div id="kpi-best-elo" class="kpi-value">—</div>
+          <div id="kpi-best-sub" class="kpi-sub">no evaluated runs</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Wall Clock</div>
+          <div id="kpi-wall" class="kpi-value">—</div>
+          <div id="kpi-wall-sub" class="kpi-sub">session timer</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Runs</div>
+          <div id="kpi-runs" class="kpi-value">0</div>
+          <div id="kpi-runs-sub" class="kpi-sub">0 evaluated</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Activity</div>
+          <div id="kpi-activity" class="kpi-value" style="font-size:15px;line-height:1.85;">—</div>
+          <div id="kpi-activity-sub" class="kpi-sub">0 rounds · 0 tool calls</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Tokens &amp; Cost</div>
+          <div id="kpi-cost" class="kpi-value">—</div>
+          <div id="kpi-cost-sub" class="kpi-sub">0 tokens</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Prompt Cache</div>
+          <div id="kpi-cache" class="kpi-value">—</div>
+          <div id="kpi-cache-sub" class="kpi-sub">no cache data</div>
+        </div>
+      </section>
+
+      <section class="card chart-card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title" id="chart-title">Wall Clock vs. Elo</h2>
+            <div id="chart-sub" class="card-meta">Calibrated 9-rung ladder anchors shown as dashed lines</div>
+          </div>
+          <div class="axis-switch" role="group" aria-label="Chart X-axis">
+            <button type="button" data-xaxis="wall" aria-pressed="true">Wall Clock</button>
+            <button type="button" data-xaxis="tokens" aria-pressed="false">Tokens</button>
+            <button type="button" data-xaxis="cost" aria-pressed="false">Cost ($)</button>
+          </div>
+          <div class="legend">
+            <span class="legend-item"><span class="swatch-line" style="background:var(--ar-best);"></span>Best Frontier</span>
+            <span class="legend-item"><span class="swatch" style="background:var(--ar-best);"></span>New Best</span>
+            <span class="legend-item"><span class="swatch" style="background:var(--ar-accent);"></span>Run ± 95% CI</span>
+          </div>
+        </div>
+        <div class="chart-wrap" id="chart-wrap">
+          <svg id="elo-chart" class="main-chart" viewBox="0 0 880 350" role="img" aria-label="Wall-clock time vs Elo chart"></svg>
+          <div id="chart-tooltip" class="tooltip"></div>
+        </div>
+      </section>
+
+      <section id="cache-card" class="card chart-card" style="display:none;">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Prompt Cache &amp; Context Timeline</h2>
+            <div id="cache-chart-sub" class="card-meta">Per-turn prompt composition across LLM calls</div>
+          </div>
+          <div class="legend">
+            <span class="legend-item"><span class="swatch" style="background:#0f766e;"></span>Cache Read</span>
+            <span class="legend-item"><span class="swatch" style="background:#d97706;"></span>Cache Write</span>
+            <span class="legend-item"><span class="swatch" style="background:#dc2626;"></span>Uncached In</span>
+          </div>
+        </div>
+        <div class="chart-wrap" id="cache-chart-wrap">
+          <svg id="cache-chart" class="main-chart" viewBox="0 0 880 185" role="img" aria-label="Prompt cache timeline"></svg>
+          <div id="cache-tooltip" class="tooltip"></div>
+        </div>
+        <div id="cache-notable" class="cache-notable"></div>
+      </section>
+
+      <section class="main-grid">
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">Runs</h2>
+            <span id="table-meta" class="card-meta">click a row to inspect training curve</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Run</th>
+                  <th>Wall</th>
+                  <th>Status</th>
+                  <th>Elo (95% CI)</th>
+                  <th>Rand WR</th>
+                  <th>Params</th>
+                </tr>
+              </thead>
+              <tbody id="runs-tbody">
+                <tr><td colspan="6" class="empty-msg">Waiting for data…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">Run Inspector</h2>
+            <span id="inspector-id" class="card-meta">select a run</span>
+          </div>
+          <div id="inspector-body">
+            <div class="empty-msg">Select a run point or table row to view training curves and ladder breakdown.</div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+</main>
+<script type="module" src="./dashboard.js"></script>
+</body>
+</html>

@@ -1,0 +1,645 @@
+.chess-ar-app {
+  --ar-bg: #f6f6f3;
+  --ar-card: #ffffff;
+  --ar-ink: #151513;
+  --ar-muted: #6b6a64;
+  --ar-border: #e4e4de;
+  --ar-subtle: #efefea;
+  --ar-row-hover: #fafaf7;
+  --ar-axis: #d4d4cc;
+  --ar-rung: #c8c7be;
+  --ar-grid-sub: #f3f3ee;
+  --ar-accent: #2563eb;
+  --ar-best: #0f766e;
+  --ar-best-bg: #f0fdfa;
+  --ar-best-border: #99f6e4;
+  --ar-live: #15803d;
+  --ar-live-bg: #f0fdf4;
+  --ar-live-border: #bbf7d0;
+  --ar-warn: #b45309;
+  --ar-warn-bg: #fffbeb;
+  --ar-warn-border: #fde68a;
+  --ar-danger: #b91c1c;
+  --ar-danger-bg: #fef2f2;
+  --ar-danger-border: #fecaca;
+  --ar-eval-bg: #eff6ff;
+  --ar-eval-border: #bfdbfe;
+  --ar-tip-bg: #151513;
+  --ar-tip-ink: #f6f6f3;
+  --ar-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --ar-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+
+  color: var(--ar-ink);
+  font-family: var(--ar-sans);
+  font-size: 14px;
+  line-height: 1.45;
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 4px 0 28px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .chess-ar-app {
+    --ar-bg: #0b0b0a;
+    --ar-card: #121210;
+    --ar-ink: #f0f0ec;
+    --ar-muted: #9e9d95;
+    --ar-border: #2c2c28;
+    --ar-subtle: #1d1d1a;
+    --ar-row-hover: #181815;
+    --ar-axis: #3e3e38;
+    --ar-rung: #4b4b44;
+    --ar-grid-sub: #1a1a17;
+    --ar-accent: #60a5fa;
+    --ar-best: #2dd4bf;
+    --ar-best-bg: rgba(15, 118, 110, 0.18);
+    --ar-best-border: #115e59;
+    --ar-live: #4ade80;
+    --ar-live-bg: rgba(21, 128, 61, 0.16);
+    --ar-live-border: #166534;
+    --ar-warn: #fbbf24;
+    --ar-warn-bg: rgba(180, 83, 9, 0.18);
+    --ar-warn-border: #78350f;
+    --ar-danger: #f87171;
+    --ar-danger-bg: rgba(185, 28, 28, 0.18);
+    --ar-danger-border: #7f1d1d;
+    --ar-eval-bg: rgba(37, 99, 235, 0.16);
+    --ar-eval-border: #1e40af;
+    --ar-tip-bg: #1f1f1b;
+    --ar-tip-ink: #f4f4ef;
+  }
+}
+
+:root[data-theme="dark"] .chess-ar-app {
+  --ar-bg: #0b0b0a;
+  --ar-card: #121210;
+  --ar-ink: #f0f0ec;
+  --ar-muted: #9e9d95;
+  --ar-border: #2c2c28;
+  --ar-subtle: #1d1d1a;
+  --ar-row-hover: #181815;
+  --ar-axis: #3e3e38;
+  --ar-rung: #4b4b44;
+  --ar-grid-sub: #1a1a17;
+  --ar-accent: #60a5fa;
+  --ar-best: #2dd4bf;
+  --ar-best-bg: rgba(15, 118, 110, 0.18);
+  --ar-best-border: #115e59;
+  --ar-live: #4ade80;
+  --ar-live-bg: rgba(21, 128, 61, 0.16);
+  --ar-live-border: #166534;
+  --ar-warn: #fbbf24;
+  --ar-warn-bg: rgba(180, 83, 9, 0.18);
+  --ar-warn-border: #78350f;
+  --ar-danger: #f87171;
+  --ar-danger-bg: rgba(185, 28, 28, 0.18);
+  --ar-danger-border: #7f1d1d;
+  --ar-eval-bg: rgba(37, 99, 235, 0.16);
+  --ar-eval-border: #1e40af;
+  --ar-tip-bg: #1f1f1b;
+  --ar-tip-ink: #f4f4ef;
+}
+
+.chess-ar-app * { box-sizing: border-box; }
+.chess-ar-app section { margin: 0 0 16px; padding: 0; border-top: 0; }
+
+.chess-ar-app .ar-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--ar-border);
+  margin-bottom: 18px;
+}
+
+.chess-ar-app .brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.chess-ar-app .brand h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.chess-ar-app .pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-family: var(--ar-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  border: 1px solid var(--ar-border);
+  background: var(--ar-card);
+  color: var(--ar-muted);
+}
+
+.chess-ar-app .pill.live {
+  color: var(--ar-live);
+  border-color: var(--ar-live-border);
+  background: var(--ar-live-bg);
+}
+
+.chess-ar-app .pill.done {
+  color: var(--ar-best);
+  border-color: var(--ar-best-border);
+  background: var(--ar-best-bg);
+}
+
+.chess-ar-app .pill.stopped {
+  color: var(--ar-warn);
+  border-color: var(--ar-warn-border);
+  background: var(--ar-warn-bg);
+}
+
+.chess-ar-app .dot-pulse {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  display: inline-block;
+}
+
+.chess-ar-app .controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 0;
+}
+
+.chess-ar-app select,
+.chess-ar-app button,
+.chess-ar-app .btn-link {
+  font-family: var(--ar-sans);
+  font-size: 13px;
+  color: var(--ar-ink);
+  background: var(--ar-card);
+  border: 1px solid var(--ar-border);
+  border-radius: 6px;
+  padding: 6px 10px;
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.chess-ar-app select {
+  font-family: var(--ar-mono);
+  font-size: 12px;
+  max-width: 280px;
+}
+
+.chess-ar-app button:hover,
+.chess-ar-app .btn-link:hover {
+  background: var(--ar-subtle);
+}
+
+.chess-ar-app .kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+@media (max-width: 1120px) {
+  .chess-ar-app .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@media (max-width: 720px) {
+  .chess-ar-app .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+.chess-ar-app .card {
+  background: var(--ar-card);
+  border: 1px solid var(--ar-border);
+  border-radius: 8px;
+  padding: 14px 16px;
+}
+
+.chess-ar-app .kpi-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ar-muted);
+  margin-bottom: 4px;
+}
+
+.chess-ar-app .kpi-value {
+  font-family: var(--ar-mono);
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: var(--ar-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chess-ar-app .kpi-sub {
+  margin-top: 3px;
+  font-family: var(--ar-mono);
+  font-size: 11.5px;
+  color: var(--ar-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chess-ar-app .chart-card {
+  position: relative;
+  margin-bottom: 16px;
+}
+
+.chess-ar-app .card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.chess-ar-app .card-title {
+  font-size: 14px;
+  font-weight: 650;
+  margin: 0;
+}
+
+.chess-ar-app .card-meta {
+  font-family: var(--ar-mono);
+  font-size: 11.5px;
+  color: var(--ar-muted);
+}
+
+.chess-ar-app .axis-switch {
+  display: inline-flex;
+}
+
+.chess-ar-app .axis-switch button {
+  border-radius: 0;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.chess-ar-app .axis-switch button + button { margin-left: -1px; }
+.chess-ar-app .axis-switch button:first-child { border-radius: 5px 0 0 5px; }
+.chess-ar-app .axis-switch button:last-child { border-radius: 0 5px 5px 0; }
+.chess-ar-app .axis-switch button[aria-pressed="true"] {
+  z-index: 1;
+  color: var(--ar-best);
+  border-color: var(--ar-best);
+  background: var(--ar-best-bg);
+}
+
+.chess-ar-app .legend {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--ar-muted);
+  margin: 0;
+}
+
+.chess-ar-app .legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.chess-ar-app .swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.chess-ar-app .swatch-line {
+  width: 14px;
+  height: 2px;
+  display: inline-block;
+}
+
+.chess-ar-app .chart-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.chess-ar-app svg.main-chart {
+  width: 100%;
+  height: auto;
+  display: block;
+  overflow: visible;
+}
+
+.chess-ar-app .tooltip {
+  position: absolute;
+  pointer-events: none;
+  background: var(--ar-tip-bg);
+  color: var(--ar-tip-ink);
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-family: var(--ar-mono);
+  font-size: 11.5px;
+  line-height: 1.45;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+  z-index: 20;
+  min-width: 190px;
+  display: none;
+}
+
+.chess-ar-app .main-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 980px) {
+  .chess-ar-app .main-grid { grid-template-columns: 1fr; }
+}
+
+.chess-ar-app .table-wrap {
+  overflow-x: auto;
+}
+
+.chess-ar-app table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.chess-ar-app th {
+  text-align: left;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ar-muted);
+  padding: 8px 8px;
+  border-bottom: 1px solid var(--ar-border);
+  white-space: nowrap;
+}
+
+.chess-ar-app td {
+  padding: 8px 8px;
+  border-bottom: 1px solid var(--ar-subtle);
+  font-family: var(--ar-mono);
+  font-size: 12px;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.chess-ar-app tbody tr {
+  cursor: pointer;
+  transition: background 0.1s ease;
+}
+
+.chess-ar-app tbody tr:hover {
+  background: var(--ar-row-hover);
+}
+
+.chess-ar-app tbody tr.selected,
+.chess-ar-app tbody tr.spotlit {
+  background: var(--ar-best-bg);
+}
+
+.chess-ar-app .tag-cell {
+  font-family: var(--ar-sans);
+  font-weight: 550;
+  color: var(--ar-ink);
+}
+
+.chess-ar-app .sub-id {
+  font-family: var(--ar-mono);
+  font-size: 10.5px;
+  color: var(--ar-muted);
+  display: block;
+}
+
+.chess-ar-app .badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-family: var(--ar-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  border: 1px solid var(--ar-border);
+  color: var(--ar-muted);
+  background: var(--ar-subtle);
+}
+
+.chess-ar-app .badge.best {
+  color: var(--ar-best);
+  border-color: var(--ar-best-border);
+  background: var(--ar-best-bg);
+}
+
+.chess-ar-app .badge.eval {
+  color: var(--ar-accent);
+  border-color: var(--ar-eval-border);
+  background: var(--ar-eval-bg);
+}
+
+.chess-ar-app .badge.train {
+  color: var(--ar-live);
+  border-color: var(--ar-live-border);
+  background: var(--ar-live-bg);
+}
+
+.chess-ar-app .spark-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.chess-ar-app .spark-box {
+  border: 1px solid var(--ar-subtle);
+  border-radius: 6px;
+  padding: 8px 10px;
+  background: var(--ar-row-hover);
+}
+
+.chess-ar-app .spark-head {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--ar-mono);
+  font-size: 11px;
+  color: var(--ar-muted);
+  margin-bottom: 4px;
+}
+
+.chess-ar-app .spark-val {
+  color: var(--ar-ink);
+  font-weight: 600;
+}
+
+.chess-ar-app .rungs-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.chess-ar-app .rung-chip {
+  border: 1px solid var(--ar-subtle);
+  background: var(--ar-row-hover);
+  border-radius: 5px;
+  padding: 5px 7px;
+  font-family: var(--ar-mono);
+  font-size: 11px;
+}
+
+.chess-ar-app .rung-name {
+  color: var(--ar-muted);
+  font-size: 10px;
+  display: block;
+}
+
+.chess-ar-app .cfg-line {
+  font-family: var(--ar-mono);
+  font-size: 11px;
+  color: var(--ar-muted);
+  margin-top: 6px;
+  word-break: break-word;
+}
+
+.chess-ar-app .empty-msg {
+  padding: 28px 12px;
+  text-align: center;
+  color: var(--ar-muted);
+  font-size: 13px;
+}
+
+.chess-ar-app .kpi-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+@media (max-width: 980px) {
+  .chess-ar-app .kpi-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+.chess-ar-app .compare-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.chess-ar-app .series-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.chess-ar-app .series-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--ar-border);
+  background: var(--ar-row-hover);
+  font-family: var(--ar-mono);
+  font-size: 11.5px;
+  color: var(--ar-ink);
+  cursor: pointer;
+  user-select: none;
+  transition: opacity 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+}
+
+.chess-ar-app .series-chip:hover {
+  background: var(--ar-card);
+  border-color: var(--ar-axis);
+}
+
+.chess-ar-app .series-chip.off {
+  opacity: 0.4;
+  text-decoration: line-through;
+}
+
+.chess-ar-app .series-chip.spotlit {
+  background: var(--ar-card);
+  border-color: var(--ar-ink);
+}
+
+.chess-ar-app .series-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.chess-ar-app .harness-pill {
+  font-size: 10px;
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid var(--ar-border);
+  color: var(--ar-muted);
+  background: var(--ar-card);
+}
+
+.chess-ar-app .cache-notable {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+  max-height: 116px;
+  overflow-y: auto;
+}
+
+.chess-ar-app .cache-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--ar-border);
+  background: var(--ar-row-hover);
+  font-family: var(--ar-mono);
+  font-size: 11px;
+  color: var(--ar-ink);
+}
+
+.chess-ar-app .cache-pill.bust {
+  border-color: var(--ar-danger-border);
+  background: var(--ar-danger-bg);
+  color: var(--ar-danger);
+}
+
+.chess-ar-app .cache-pill.ttl {
+  border-color: var(--ar-warn-border);
+  background: var(--ar-warn-bg);
+  color: var(--ar-warn);
+}
+
+.chess-ar-app .cache-pill.compact {
+  border-color: var(--ar-eval-border);
+  background: var(--ar-eval-bg);
+  color: var(--ar-accent);
+}
+
+.chess-ar-app .cache-pill.ctxedit {
+  border-color: #ddd6fe;
+  background: #f5f3ff;
+  color: #5b21b6;
+}
